@@ -4,7 +4,7 @@
 
 ## 当前阶段
 
-Phase 2 核心闭环与 `goofish-cli v0.10.0` 实机锁定校准已完成（`hub/` + `solver/` + `runtime/native/goofish-cli`）；待按需在本机接入真实账号 Cookie 并校准 `Ydisks` 线上事件后，按需开启生产开关或登记 `workstation`。
+离线全栈基线已收口：Phase 1 / Phase 2 后端闭环、`goofish-cli v0.10.0` 实机校准、零依赖 `.env` 加载与只读自检、本地 `web/` 控制台（同源托管于 `127.0.0.1:18780`）、正式架构与 `CHANGELOG.md` 沉淀，以及 `workstation` 纳管登记全部完成。待有空接入真实闲鱼账号 Cookie 后按上线清单灰度校准。
 
 ## 进行中
 
@@ -12,8 +12,8 @@ Phase 2 核心闭环与 `goofish-cli v0.10.0` 实机锁定校准已完成（`hub
 
 ## 待办
 
-- 按需在本机安装 `runtime/native/ydisks-xianyu-helper/Ydisks-Xianyu-Helper-Setup.exe` 并填入独立小号 Cookie 启动 `ai-goofish-monitor`
-- 授权后将 `xianyu` 登记到 `workstation`
+- 按 `docs/guides/live-onboarding-checklist.md` 复制 `.env.example` 为 `.env`、安装 `Ydisks-Xianyu-Helper-Setup.exe` 并填入独立小号 Cookie 启动 `ai-goofish-monitor`，先干跑校准再按需开启生产开关
+- 按需打通与 `images` / `jisu` 实际产物清单的本地自动化联调脚本
 - 按需补充 `runtime/wsl-compose/`（WSL2 原生 Docker Engine）用于平行对比验证
 
 ## 阻塞与待确认
@@ -21,6 +21,8 @@ Phase 2 核心闭环与 `goofish-cli v0.10.0` 实机锁定校准已完成（`hub
 - 无
 
 ## 最近完成
+
+- 2026-12-26 12:05（记录人：Antigravity）：完成离线收口三连落地 -- ① 工程开箱：新增零依赖 `hub/src/env.mjs`、更新 `start-hub.ps1` / `start-solver.ps1` 自动加载 `.env`，新增 `scripts/doctor.mjs` 与 `runtime/native/doctor.ps1` 只读体检脚本，预制虚拟资料议价与评价模板及 5 分钟上线核对清单；② 正式文档与纳管：新增 `CHANGELOG.md` 与现行正式架构 `docs/architecture/xianyu-hub-architecture.md`，更新 `workstation` 预设并登记 `xianyu` 与 `ossReview`；③ 本地控制台：基于 `ui-starter` 初始化 `web/`（运行总览、阶梯议价、上架草稿箱与 Dry-Run 预览、实时事件流、运营告警与评价台账、跨项目交接）并由 `hub/src/server.mjs` 同源托管于 `127.0.0.1:18780`。
 
 - 2026-12-26 11:40（记录人：Antigravity）：在 `runtime/native/goofish-cli/` 按官方 `uv.lock` 锁定安装 `fancyboi999/goofish-cli v0.10.0`（commit `2cfc6793591a`），完成 `hub/src/adapters/listing-adapter.mjs` 实机命令与参数映射校准（区分 `goofish.exe` 与 MCP 入口 `goofish-cli.exe`、支持单图循环上传与 `--dry-run` 预览、缓存探针结果），并补齐 `hub/src/index.mjs` 的 `execFile` 注入与启动预热。
 
@@ -32,6 +34,8 @@ Phase 2 核心闭环与 `goofish-cli v0.10.0` 实机锁定校准已完成（`hub
 - 2026-12-20 13:35（记录人：Antigravity）：完成 11 个闲鱼开源项目调研台账与中枢架构方案草案落盘。
 
 ## 最近验证
+
+- 2026-12-26 12:05（记录人：Antigravity）：`node --test` 全量 6 套测试 84/84 通过（含 `.env` 解析、脱敏 `doctor` 校验、静态控制台托管与原始路径穿越拦截）；`uv --project solver run pytest solver/tests/test_solver.py` 38/38 通过；`node scripts/doctor.mjs --no-probe` 返回 `ok=11 info=2 warn=0 error=0`；`workstation` 预设与配置测试 46/46 通过且本机注册表与 `inspectProject` 体检正常；`npm --prefix web run build`（`tsc --noEmit && vite build`）通过，经 Playwright + 系统 Edge 无头加载真实 `hub/` 托管页面完成总览、议价导入、跨项目交接转草稿端到端交互与截图视觉验收（0 console/page errors）。
 
 - 2026-12-26 11:40（记录人：Antigravity）：`node --test tests/hub-store-handoff.test.mjs tests/hub-api.test.mjs tests/hub-pricing-ops.test.mjs tests/hub-listing-captcha.test.mjs tests/hub-phase2-api.test.mjs` 80/80 全部通过（含实机调用锁定 `goofish.exe v0.10.0` 的 `version`、TTL 缓存与 `item publish --dry-run --format json` 离线校验）；实机同时拉起 `hub/`（注入 `XY_GOOFISH_BIN`）与 `solver/` 完成 `/api/v1/status` 环回验证，`captcha_assist` 与 `listing` 均为 `reachable: true`。
 

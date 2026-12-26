@@ -1,0 +1,19 @@
+{
+  "description": "评价感谢跟进与告警示例模板（真实发送前务必保持 XY_RATE_FOLLOWUP_DRY_RUN=true 校准字段）",
+  "rateFollowupTemplates": [
+    {
+      "id": "virtual_default_thanks",
+      "scene": "虚拟资料好评感谢 + 售后兜底",
+      "message": "亲，感谢您的认可与好评！资料已自动发到消息里，后续下载或使用遇到任何问题直接找我就好，老客户回购其他合集有专属优惠哦。"
+    },
+    {
+      "id": "virtual_bundle_repurchase",
+      "scene": "老客复购引导",
+      "message": "非常感谢亲的支持与五星好评！主页还有配套整理好的专题合集，后续需要的话发我一声，给您老客户专属价。"
+    }
+  ],
+  "alertGuidance": {
+    "polish_failed_threshold": 3,
+    "risk_triggered_action": "立即暂停该账号外部自动化操作，等待冷却后由人工在原设备核查；切勿频繁重启卖家主引擎。"
+  }
+}

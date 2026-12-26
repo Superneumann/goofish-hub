@@ -1,0 +1,29 @@
+{
+  "description": "虚拟资料场景阶梯议价规则示例模板（可通过 POST /api/v1/pricing/rules 或 Web 控制台导入，绝不包含账号凭据）",
+  "rules": [
+    {
+      "itemId": "virtual-guide-ai-writing-001",
+      "title": "AI 写作与自媒体效率合集（虚拟资料自动发货）",
+      "listPrice": 29.9,
+      "floorPrice": 19.9,
+      "stepAmount": 3,
+      "maxRounds": 4
+    },
+    {
+      "itemId": "virtual-template-pack-002",
+      "title": "职场与自媒体常用模板包（网盘秒发）",
+      "listPrice": 19.9,
+      "floorPrice": 12.9,
+      "stepAmount": 2,
+      "maxRounds": 3
+    },
+    {
+      "itemId": "virtual-course-bundle-003",
+      "title": "全套实战专题合集（含后续更新）",
+      "listPrice": 59,
+      "floorPrice": 39,
+      "stepAmount": 5,
+      "maxRounds": 4
+    }
+  ]
+}

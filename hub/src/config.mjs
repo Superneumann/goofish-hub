@@ -103,6 +103,7 @@ export function loadHubConfig(env = process.env) {
     port: resolvePort(readString(source, ["XIANYU_HUB_PORT", "HUB_PORT"], "")),
     dataDir: path.resolve(readString(source, ["XIANYU_HUB_DATA_DIR", "HUB_DATA_DIR"], "data/hub")),
     nativeDir: path.resolve(readString(source, ["XIANYU_HUB_NATIVE_DIR", "HUB_NATIVE_DIR"], "runtime/native")),
+    webDistDir: path.resolve(readString(source, ["XIANYU_HUB_WEB_DIST_DIR", "HUB_WEB_DIST_DIR"], "web/dist")),
     agentToken: readString(source, ["XIANYU_HUB_AGENT_TOKEN", "HUB_AGENT_TOKEN"], ""),
     webhookSecret: readString(source, ["XIANYU_HUB_WEBHOOK_SECRET", "HUB_WEBHOOK_SECRET"], ""),
     monitorUrl: readString(source, ["XIANYU_MONITOR_URL", "HUB_MONITOR_URL"], DEFAULT_MONITOR_URL),

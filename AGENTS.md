@@ -12,20 +12,26 @@
 
 ```text
 xianyu/
-├── docs/                  # 现行架构、开源跟踪台账与阶段方案
-│   ├── architecture/      # 开源生态台账与长期架构约定
+├── docs/                  # 现行架构、上线清单、业务模板与阶段方案
+│   ├── architecture/      # 现行架构真源与开源生态台账
+│   ├── guides/            # 实机上线核对清单
+│   ├── templates/         # 虚拟资料阶梯议价与运营跟进示例模板
 │   └── plans/             # 阶段设计方案与实施计划
-├── hub/                   # 自研极薄控制中枢与适配层（按需创建）
-├── solver/                # 独立滑块兜底服务（按需创建）
-└── runtime/               # 开源底座锁版本运行配置与隔离目录（按需创建，不含凭据）
+├── hub/                   # 自研极薄控制中枢、适配层与静态托管
+├── web/                   # 基于 ui-starter 的本地轻量控制台（构建至 web/dist）
+├── scripts/               # 离线只读自检等工程脚本
+├── solver/                # 独立滑块兜底服务
+└── runtime/               # 开源底座锁版本运行配置与隔离目录（不含凭据）
 ```
 
 ## 文档入口
 
 - 项目说明与使用手册：`README.md`
 - 当前进度与验证快照：`ROADMAP.md`
+- 版本变更记录：`CHANGELOG.md`
+- 现行架构真源：`docs/architecture/xianyu-hub-architecture.md`
 - 开源生态调研与跟踪台账：`docs/architecture/oss-tracking.md`
-- 架构方案草案：`docs/plans/2026-12-20-xianyu-hub-architecture-draft.md`
+- 实机上线核对清单：`docs/guides/live-onboarding-checklist.md`
 
 ## 约定与注意事项
 
@@ -53,5 +59,7 @@ node hub/src/index.mjs
 定向单元测试与 HTTP 集成测试：
 
 ```bash
-node --test tests/hub-store-handoff.test.mjs tests/hub-api.test.mjs
+node --test tests/hub-store-handoff.test.mjs tests/hub-api.test.mjs tests/hub-pricing-ops.test.mjs tests/hub-listing-captcha.test.mjs tests/hub-phase2-api.test.mjs tests/hub-env-doctor-static.test.mjs
+powershell -ExecutionPolicy Bypass -File runtime/native/doctor.ps1
+npm --prefix web run build
 ```

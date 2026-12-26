@@ -1,4 +1,6 @@
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 
 const SERVICE_NAME = "xianyu-hub";
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -6,6 +8,22 @@ const LIST_LIMIT_DEFAULT = 50;
 const LIST_LIMIT_MAX = 500;
 const COUNT_SCAN_LIMIT = 1000000;
 const LOOPBACK_HOST = "127.0.0.1";
+const STATIC_MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+};
 
 function sendJson(res, statusCode, payload) {
   const body = `${JSON.stringify(payload)}\n`;
@@ -169,6 +187,95 @@ export function createHubServer({
 
   const port = resolvePort();
   enforceLoopback(settings.host);
+  const webDistDir =
+    typeof settings.webDistDir === "string" && settings.webDistDir.trim() !== ""
+      ? path.resolve(settings.webDistDir.trim())
+      : null;
+
+  function resolveStaticFile(pathname, rawPathname = pathname) {
+    if (!webDistDir || !fs.existsSync(webDistDir)) {
+      return null;
+    }
+    let decodedRaw;
+    let decodedPath;
+    try {
+      decodedRaw = decodeURIComponent(rawPathname);
+      decodedPath = decodeURIComponent(pathname);
+    } catch {
+      throw httpError(400, "invalid_static_path");
+    }
+    if (
+      decodedRaw.includes("\0") ||
+      decodedRaw.includes("\\") ||
+      decodedPath.includes("\0") ||
+      decodedPath.includes("\\")
+    ) {
+      throw httpError(400, "invalid_static_path");
+    }
+    const rawSegments = decodedRaw.split("/").filter(Boolean);
+    const segments = decodedPath.split("/").filter(Boolean);
+    if (
+      rawSegments.some((segment) => segment === "." || segment === "..") ||
+      segments.some((segment) => segment === "." || segment === "..")
+    ) {
+      throw httpError(403, "forbidden_static_path");
+    }
+    const candidate =
+      segments.length === 0 ? path.join(webDistDir, "index.html") : path.join(webDistDir, ...segments);
+    const resolved = path.resolve(candidate);
+    const relative = path.relative(webDistDir, resolved);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw httpError(403, "forbidden_static_path");
+    }
+
+    try {
+      const stat = fs.statSync(resolved);
+      if (stat.isFile()) {
+        return resolved;
+      }
+    } catch {
+      // fall through to SPA fallback check
+    }
+
+    if (path.extname(resolved) !== "") {
+      return null;
+    }
+
+    const fallbackIndex = path.join(webDistDir, "index.html");
+    try {
+      if (fs.statSync(fallbackIndex).isFile()) {
+        return fallbackIndex;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  async function serveStatic(req, res, pathname) {
+    const rawUrl = typeof req.url === "string" ? req.url : pathname;
+    const rawPathname = rawUrl.split("?")[0].split("#")[0];
+    const filePath = resolveStaticFile(pathname, rawPathname);
+    if (!filePath) {
+      return false;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = STATIC_MIME_TYPES[ext] || "application/octet-stream";
+    const body = await fs.promises.readFile(filePath);
+    const cacheControl = ext === ".html" ? "no-store" : "public, max-age=3600";
+    res.writeHead(200, {
+      "content-type": contentType,
+      "content-length": body.length,
+      "cache-control": cacheControl,
+      "x-content-type-options": "nosniff",
+    });
+    if ((req.method ?? "GET") === "HEAD") {
+      res.end();
+    } else {
+      res.end(body);
+    }
+    return true;
+  }
 
   let startedAt = null;
   let activePort = null;
@@ -512,6 +619,13 @@ export function createHubServer({
         return handlePrepareDraft(req, res, draftId);
       }
       return handlePublishDraft(req, res, draftId);
+    }
+
+    if (!pathname.startsWith("/api/") && (method === "GET" || method === "HEAD")) {
+      const served = await serveStatic(req, res, pathname);
+      if (served) {
+        return;
+      }
     }
 
     return sendJson(res, 404, { ok: false, error: "not_found" });

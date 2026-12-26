@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loadDotEnvFile } from "./env.mjs";
 import { loadHubConfig } from "./config.mjs";
 import { createJsonStore } from "./store.mjs";
 import { createMonitorAdapter } from "./adapters/monitor-adapter.mjs";
@@ -23,7 +26,7 @@ function log(event, detail) {
   process.stdout.write(`${JSON.stringify(record)}\n`);
 }
 
-function buildHub(env) {
+export function buildHub(env) {
   const config = loadHubConfig(env);
   const store = createJsonStore(config.dataDir);
   const monitorAdapter = createMonitorAdapter({ store });
@@ -81,6 +84,10 @@ function buildHub(env) {
 }
 
 async function main() {
+  const dotenvResult = loadDotEnvFile(path.resolve(".env"), process.env, { override: false });
+  if (dotenvResult.loaded) {
+    log("dotenv_loaded", { appliedCount: dotenvResult.keys.length });
+  }
   const { hub, config, listingAdapter } = buildHub(process.env);
   let shuttingDown = false;
 
@@ -126,7 +133,12 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  log("fatal", { message: String(error?.message ?? error) });
-  process.exit(1);
-});
+const isEntrypoint =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isEntrypoint) {
+  main().catch((error) => {
+    log("fatal", { message: String(error?.message ?? error) });
+    process.exit(1);
+  });
+}
