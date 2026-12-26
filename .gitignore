@@ -1,0 +1,26 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+*.cookie
+cookies/
+
+# Runtime & Data
+data/
+logs/
+backups/
+node_modules/
+.venv/
+__pycache__/
+dist/
+
+# AI Working Artifacts & Local Config
+.tmp/
+.claude/settings.local.json

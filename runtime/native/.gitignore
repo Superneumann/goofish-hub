@@ -1,0 +1,7 @@
+# 忽略下载的二进制、安装包与克隆的上游仓库，仅保留说明与受控脚本
+ai-goofish-monitor/
+ydisks-xianyu-helper/
+goofish-cli/
+*.exe
+*.zip
+SHA256SUMS

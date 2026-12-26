@@ -1,0 +1,132 @@
+import { execFile } from "node:child_process";
+import { loadHubConfig } from "./config.mjs";
+import { createJsonStore } from "./store.mjs";
+import { createMonitorAdapter } from "./adapters/monitor-adapter.mjs";
+import { createSellerAdapter } from "./adapters/seller-adapter.mjs";
+import { createCaptchaSolverAdapter } from "./adapters/captcha-solver-adapter.mjs";
+import { createListingAdapter } from "./adapters/listing-adapter.mjs";
+import { createHandoffService } from "./services/handoff-service.mjs";
+import { createRuntimeStatusService } from "./services/runtime-status.mjs";
+import { createOpenAiCompatibleClient } from "./services/llm-client.mjs";
+import { createPricingAgentService } from "./services/pricing-agent.mjs";
+import { createOpsEnhancer } from "./services/ops-enhancer.mjs";
+import { createListingDraftService } from "./services/listing-draft-service.mjs";
+import { createHubServer } from "./server.mjs";
+
+function log(event, detail) {
+  const record = {
+    ts: new Date().toISOString(),
+    scope: "hub",
+    event,
+    ...(detail && typeof detail === "object" ? detail : {}),
+  };
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+function buildHub(env) {
+  const config = loadHubConfig(env);
+  const store = createJsonStore(config.dataDir);
+  const monitorAdapter = createMonitorAdapter({ store });
+
+  const llmClient = createOpenAiCompatibleClient({
+    baseUrl: config.llm.baseUrl,
+    apiKey: config.llm.apiKey,
+    model: config.llm.model,
+    timeoutMs: config.llm.timeoutMs,
+  });
+  const pricingAgent = createPricingAgentService({ config, store, llmClient });
+  const opsEnhancer = createOpsEnhancer({ config, store });
+
+  const sellerAdapter = createSellerAdapter({
+    store,
+    agentToken: config.agentToken,
+    webhookSecret: config.webhookSecret,
+    pricingAgent,
+    opsEnhancer,
+  });
+  const handoffService = createHandoffService({ store });
+
+  const captchaSolverAdapter = createCaptchaSolverAdapter({
+    baseUrl: config.solver.baseUrl,
+    secret: config.solver.secret,
+    timeoutMs: config.solver.timeoutMs,
+  });
+  const listingAdapter = createListingAdapter({
+    goofishBin: config.listing.goofishBin,
+    livePublishEnabled: config.listing.livePublishEnabled,
+    cliTimeoutMs: config.listing.cliTimeoutMs,
+    execFileImpl: execFile,
+  });
+  const listingDraftService = createListingDraftService({ store, listingAdapter, handoffService });
+
+  const runtimeStatus = createRuntimeStatusService({
+    config,
+    captchaSolverAdapter,
+    listingAdapter,
+  });
+
+  const hub = createHubServer({
+    config,
+    store,
+    monitorAdapter,
+    sellerAdapter,
+    handoffService,
+    runtimeStatus,
+    pricingAgent,
+    opsEnhancer,
+    captchaSolverAdapter,
+    listingDraftService,
+  });
+  return { hub, config, listingAdapter };
+}
+
+async function main() {
+  const { hub, config, listingAdapter } = buildHub(process.env);
+  let shuttingDown = false;
+
+  async function shutdown(signal) {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    log("shutdown_started", { signal });
+
+    const forceExit = setTimeout(() => {
+      log("shutdown_forced", { signal });
+      process.exit(1);
+    }, 10000);
+    forceExit.unref();
+
+    try {
+      await hub.stop();
+      log("shutdown_completed", { signal });
+      process.exit(0);
+    } catch (error) {
+      log("shutdown_failed", { signal, message: String(error?.message ?? error) });
+      process.exit(1);
+    }
+  }
+
+  process.on("SIGINT", () => {
+    void shutdown("SIGINT");
+  });
+  process.on("SIGTERM", () => {
+    void shutdown("SIGTERM");
+  });
+
+  try {
+    const bound = await hub.start();
+    log("listening", { host: bound.host, port: bound.port });
+    if (config.listing.goofishBin) {
+      void listingAdapter.probeCli().catch(() => {});
+    }
+  } catch (error) {
+    log("listen_failed", { message: String(error?.message ?? error) });
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  log("fatal", { message: String(error?.message ?? error) });
+  process.exit(1);
+});
