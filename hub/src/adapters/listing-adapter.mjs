@@ -61,6 +61,19 @@ function sanitize(value, goofishBin) {
   return output;
 }
 
+function hasUnsafeCliValue(value, { allowLeadingDash = false } = {}) {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value.includes("\0") || value.includes("\r") || value.includes("\n")) {
+    return true;
+  }
+  if (!allowLeadingDash && value.startsWith("-")) {
+    return true;
+  }
+  return false;
+}
+
 function failure(code, message) {
   const result = { ok: false, code };
   if (message) {
@@ -111,7 +124,13 @@ function buildPublishArgs(draft, { dryRun = false } = {}) {
   if (!title) {
     return { error: failure("DRAFT_INVALID", "draft_title_required") };
   }
+  if (hasUnsafeCliValue(title)) {
+    return { error: failure("DRAFT_INVALID", "draft_cli_arg_invalid") };
+  }
   const desc = readText(draft.description) || readText(draft.desc) || title;
+  if (hasUnsafeCliValue(desc)) {
+    return { error: failure("DRAFT_INVALID", "draft_cli_arg_invalid") };
+  }
   const price = readNonNegativePrice(draft.price);
   if (price === null) {
     return { error: failure("DRAFT_INVALID", "draft_price_required") };
@@ -120,6 +139,11 @@ function buildPublishArgs(draft, { dryRun = false } = {}) {
   const localImages = Array.isArray(draft.images)
     ? draft.images.map((entry) => readText(entry)).filter((entry) => entry !== null)
     : [];
+  for (const entry of localImages) {
+    if (hasUnsafeCliValue(entry)) {
+      return { error: failure("MEDIA_PATH_INVALID", "media_path_cli_arg_invalid") };
+    }
+  }
 
   // goofish item publish [OPTIONS] TITLE DESC [IMAGES]... PRICE
   const args = [title, desc, ...localImages, String(price)];
@@ -168,6 +192,9 @@ function buildPublishArgs(draft, { dryRun = false } = {}) {
     for (const entry of draft.attrs) {
       const attr = readText(entry);
       if (attr) {
+        if (hasUnsafeCliValue(attr)) {
+          return { error: failure("DRAFT_INVALID", "draft_attr_cli_arg_invalid") };
+        }
         args.push("--attr", attr);
       }
     }
@@ -317,7 +344,7 @@ export function createListingAdapter(options = {}) {
     const normalized = [];
     for (const entry of filePaths) {
       const filePath = readText(entry);
-      if (!filePath) {
+      if (!filePath || hasUnsafeCliValue(filePath)) {
         return failure("MEDIA_PATH_INVALID");
       }
       normalized.push(filePath);
@@ -348,6 +375,9 @@ export function createListingAdapter(options = {}) {
     const title = readText(input.title);
     if (!title) {
       return failure("TITLE_REQUIRED");
+    }
+    if (hasUnsafeCliValue(title)) {
+      return failure("TITLE_INVALID");
     }
 
     const extraArgs = [title];

@@ -26,6 +26,7 @@ import { type HandoffRecord, formatHubError, formatTime, hubApi } from "@/lib/ap
 
 interface HandoffsPanelProps {
   handoffs: HandoffRecord[];
+  token?: string;
   onRefresh: () => Promise<void>;
   onNavigateDrafts: () => void;
 }
@@ -48,6 +49,7 @@ function handoffStatusBadge(status: string, conflict?: boolean) {
 
 export function HandoffsPanel({
   handoffs,
+  token,
   onRefresh,
   onNavigateDrafts,
 }: HandoffsPanelProps) {
@@ -67,22 +69,25 @@ export function HandoffsPanel({
     event.preventDefault();
     setSubmitting(true);
     try {
-      await hubApi.upsertHandoff({
-        handoff_id: handoffId.trim(),
-        source_project_id: sourceProject.trim(),
-        target_project_id: targetProject.trim(),
-        status: "succeeded",
-        revision: Number(revision),
-        updated_at: new Date().toISOString(),
-        summary: summary.trim(),
-        result_refs: [],
-        payload: {
-          title: draftTitle.trim() || summary.trim(),
-          description: summary.trim(),
-          price: Number(draftPrice),
-          images: [],
+      await hubApi.upsertHandoff(
+        {
+          handoff_id: handoffId.trim(),
+          source_project_id: sourceProject.trim(),
+          target_project_id: targetProject.trim(),
+          status: "succeeded",
+          revision: Number(revision),
+          updated_at: new Date().toISOString(),
+          summary: summary.trim(),
+          result_refs: [],
+          payload: {
+            title: draftTitle.trim() || summary.trim(),
+            description: summary.trim(),
+            price: Number(draftPrice),
+            images: [],
+          },
         },
-      });
+        token,
+      );
       toast.success("标准交接记录已写入");
       setDialogOpen(false);
       await onRefresh();
@@ -96,7 +101,7 @@ export function HandoffsPanel({
   const handleImportDraft = async (record: HandoffRecord) => {
     setImportingId(record.handoff_id);
     try {
-      await hubApi.importDraftFromHandoff(record.handoff_id);
+      await hubApi.importDraftFromHandoff(record.handoff_id, token);
       toast.success("已从交接单生成上架草稿");
       await onRefresh();
       onNavigateDrafts();

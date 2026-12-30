@@ -215,7 +215,7 @@ test("handoffs 支持 GET 列表与 POST 写入", async (t) => {
 
   const upsertResponse = await fetch(`${baseUrl}/api/v1/handoffs`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: AGENT_TOKEN },
     body: JSON.stringify({ handoff_id: "handoff-2", revision: 2 }),
   });
   assert.equal(upsertResponse.status, 200);
@@ -241,7 +241,7 @@ test("非法 JSON 返回 400", async (t) => {
 
   const handoffResponse = await fetch(`${baseUrl}/api/v1/handoffs`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", authorization: AGENT_TOKEN },
     body: "}{",
   });
   assert.equal(handoffResponse.status, 400);
@@ -279,4 +279,64 @@ test("并发请求全部成功且事件不丢失", async (t) => {
   const listBody = await listResponse.json();
   assert.equal(listBody.events.length, total);
   assert.equal(deps.state.monitorEvents.length, total);
+});
+
+test("handoffs 写接口鉴权、JSON content-type 与回环 Origin 对抗校验", async (t) => {
+  const { baseUrl } = await startTestServer(t);
+
+  const noToken = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ handoff_id: "handoff-3", revision: 3 }),
+  });
+  assert.equal(noToken.status, 401);
+
+  const badContentType = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: { "content-type": "text/plain", authorization: AGENT_TOKEN },
+    body: JSON.stringify({ handoff_id: "handoff-3", revision: 3 }),
+  });
+  assert.equal(badContentType.status, 415);
+
+  const evilOrigin = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: AGENT_TOKEN,
+      origin: "https://evil.example",
+    },
+    body: JSON.stringify({ handoff_id: "handoff-3", revision: 3 }),
+  });
+  assert.equal(evilOrigin.status, 403);
+  const evilBody = await evilOrigin.json();
+  assert.equal(evilBody.error, "forbidden_origin");
+
+  const evilReferer = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: AGENT_TOKEN,
+      referer: "https://evil.example/page",
+    },
+    body: JSON.stringify({ handoff_id: "handoff-3", revision: 3 }),
+  });
+  assert.equal(evilReferer.status, 403);
+
+  const malformedOrigin = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: AGENT_TOKEN,
+      origin: "not-a-valid-url",
+    },
+    body: JSON.stringify({ handoff_id: "handoff-3", revision: 3 }),
+  });
+  assert.equal(malformedOrigin.status, 403);
+
+  const emptyNoContentType = await fetch(`${baseUrl}/api/v1/handoffs`, {
+    method: "POST",
+    headers: { authorization: AGENT_TOKEN },
+    body: "",
+  });
+  assert.equal(emptyNoContentType.status, 200);
 });

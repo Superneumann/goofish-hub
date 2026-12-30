@@ -302,7 +302,7 @@ export default function App() {
           ) : null}
 
           {activeNav === "drafts" ? (
-            <DraftsPanel drafts={drafts} onRefresh={() => refreshAll(true)} />
+            <DraftsPanel drafts={drafts} token={agentToken} onRefresh={() => refreshAll(true)} />
           ) : null}
 
           {activeNav === "events" ? (
@@ -318,6 +318,7 @@ export default function App() {
           {activeNav === "handoffs" ? (
             <HandoffsPanel
               handoffs={handoffs}
+              token={agentToken}
               onRefresh={() => refreshAll(true)}
               onNavigateDrafts={() => setActiveNav("drafts")}
             />

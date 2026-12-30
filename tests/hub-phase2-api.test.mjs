@@ -509,7 +509,7 @@ test("captcha 求解成功回环、脏入参与不可达降级", async (t) => {
       accountId: "acc-phase2",
       browserTimeout: 30,
       mode: "auto",
-    }),
+    }, authHeaders()),
   );
   assert.equal(solved.status, 200);
   assert.equal(solved.body.ok, true);
@@ -525,21 +525,21 @@ test("captcha 求解成功回环、脏入参与不可达降级", async (t) => {
 
   const badUrl = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
-    jsonInit({ url: "ftp://example.com/x", accountId: "acc-phase2" }),
+    jsonInit({ url: "ftp://example.com/x", accountId: "acc-phase2" }, authHeaders()),
   );
   assert.equal(badUrl.status, 400);
   assert.equal(badUrl.body.error, "captcha_url_invalid");
 
   const badAccount = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
-    jsonInit({ url: "https://example.com/captcha", accountId: "../escape" }),
+    jsonInit({ url: "https://example.com/captcha", accountId: "../escape" }, authHeaders()),
   );
   assert.equal(badAccount.status, 400);
   assert.equal(badAccount.body.error, "account_alias_invalid");
 
   const badPayload = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
-    jsonInit([1, 2, 3]),
+    jsonInit([1, 2, 3], authHeaders()),
   );
   assert.equal(badPayload.status, 400);
 
@@ -547,7 +547,7 @@ test("captcha 求解成功回环、脏入参与不可达降级", async (t) => {
 
   const unreachable = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
-    jsonInit({ url: "https://example.com/captcha", accountId: "acc-phase2" }),
+    jsonInit({ url: "https://example.com/captcha", accountId: "acc-phase2" }, authHeaders()),
   );
   assert.equal(unreachable.status, 503);
   assert.equal(unreachable.body.ok, false);
@@ -561,7 +561,7 @@ test("listing 草稿未确认拒绝、并发确认发布一次与重复发布 40
 
   const created = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/listings/drafts"),
-    jsonInit({ title: "Phase2 草稿", price: 88, images: ["a.png"] }),
+    jsonInit({ title: "Phase2 草稿", price: 88, images: ["a.png"] }, authHeaders()),
   );
   assert.equal(created.status, 200);
   assert.equal(created.body.ok, true);
@@ -574,21 +574,21 @@ test("listing 草稿未确认拒绝、并发确认发布一次与重复发布 40
     `/api/v1/listings/drafts/${encodeURIComponent(draftId)}/publish`,
   );
 
-  const unconfirmed = await requestJson(publishPath, jsonInit({ confirmed: false }));
+  const unconfirmed = await requestJson(publishPath, jsonInit({ confirmed: false }, authHeaders()));
   assert.equal(unconfirmed.status, 400);
   assert.equal(unconfirmed.body.code, "CONFIRMATION_REQUIRED");
 
   const prepared = await requestJson(
     buildPath(hub.baseUrl, `/api/v1/listings/drafts/${encodeURIComponent(draftId)}/prepare`),
-    { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+    { method: "POST", headers: { "content-type": "application/json", ...authHeaders() }, body: "{}" },
   );
   assert.equal(prepared.status, 200);
   assert.equal(prepared.body.draft.status, "prepared");
   assert.equal(prepared.body.draft.categoryRecommendation.categoryId, "cat-mock-1");
 
   const [first, second] = await Promise.all([
-    requestJson(publishPath, jsonInit({ confirmed: true })),
-    requestJson(publishPath, jsonInit({ confirmed: true })),
+    requestJson(publishPath, jsonInit({ confirmed: true }, authHeaders())),
+    requestJson(publishPath, jsonInit({ confirmed: true }, authHeaders())),
   ]);
   const statuses = [first.status, second.status].sort((left, right) => left - right);
   assert.deepEqual(statuses, [200, 409]);
@@ -601,7 +601,7 @@ test("listing 草稿未确认拒绝、并发确认发布一次与重复发布 40
   assert.equal(publishedCalls.length, 1);
   assert.equal(publishedCalls[0].file, GOOFISH_BIN);
 
-  const repeated = await requestJson(publishPath, jsonInit({ confirmed: true }));
+  const repeated = await requestJson(publishPath, jsonInit({ confirmed: true }, authHeaders()));
   assert.equal(repeated.status, 409);
   assert.equal(repeated.body.code, "DRAFT_ALREADY_PROCESSING_OR_PUBLISHED");
 
@@ -617,13 +617,13 @@ test("listing 草稿未确认拒绝、并发确认发布一次与重复发布 40
       revision: 1,
       status: "succeeded",
       payload: { title: "交接草稿", price: 66, images: ["b.png"] },
-    }),
+    }, authHeaders()),
   );
   assert.equal(seeded.status, 200);
 
   const imported = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/listings/drafts/from-handoff"),
-    jsonInit({ handoffId: "handoff-phase2" }),
+    jsonInit({ handoffId: "handoff-phase2" }, authHeaders()),
   );
   assert.equal(imported.status, 200);
   assert.equal(imported.body.draft.source, "handoff");
@@ -632,10 +632,45 @@ test("listing 草稿未确认拒绝、并发确认发布一次与重复发布 40
 
   const missingHandoff = await requestJson(
     buildPath(hub.baseUrl, "/api/v1/listings/drafts/from-handoff"),
-    jsonInit({ handoffId: "handoff-missing" }),
+    jsonInit({ handoffId: "handoff-missing" }, authHeaders()),
   );
   assert.equal(missingHandoff.status, 404);
   assert.equal(missingHandoff.body.code, "HANDOFF_NOT_FOUND");
+});
+
+test("phase2 写接口未鉴权返回 401 且不泄露 cookie 补丁，跨站 Origin 返回 403", async (t) => {
+  const hub = await startHub(t);
+
+  const captchaUnauthorized = await requestJson(
+    buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
+    jsonInit({ url: "https://example.com/captcha", accountId: "acc-phase2" }),
+  );
+  assert.equal(captchaUnauthorized.status, 401);
+  assert.equal(captchaUnauthorized.text.includes("cookies_patch"), false);
+
+  const draftUnauthorized = await requestJson(
+    buildPath(hub.baseUrl, "/api/v1/listings/drafts"),
+    jsonInit({ title: "未鉴权草稿", price: 88 }),
+  );
+  assert.equal(draftUnauthorized.status, 401);
+
+  const publishUnauthorized = await requestJson(
+    buildPath(hub.baseUrl, "/api/v1/listings/drafts/draft_unknown/publish"),
+    jsonInit({ confirmed: true }),
+  );
+  assert.equal(publishUnauthorized.status, 401);
+  assert.equal(publishUnauthorized.text.includes("cookies_patch"), false);
+
+  const evilOrigin = await requestJson(
+    buildPath(hub.baseUrl, "/api/v1/captcha/solve"),
+    jsonInit(
+      { url: "https://example.com/captcha", accountId: "acc-phase2" },
+      { origin: "https://evil.example", ...authHeaders() },
+    ),
+  );
+  assert.equal(evilOrigin.status, 403);
+  assert.equal(evilOrigin.body.error, "forbidden_origin");
+  assert.equal(hub.solverCalls.length, 0);
 });
 
 test("capabilities 与 status 中性输出且不泄露本机路径与密钥", async (t) => {

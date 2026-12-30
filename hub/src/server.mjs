@@ -89,6 +89,11 @@ async function readJsonBody(req) {
   if (raw.trim() === "") {
     return {};
   }
+  const contentType = req.headers["content-type"];
+  const contentTypeValue = typeof contentType === "string" ? contentType.toLowerCase() : "";
+  if (!contentTypeValue.includes("application/json")) {
+    throw httpError(415, "content_type_must_be_json");
+  }
   try {
     return JSON.parse(raw);
   } catch (error) {
@@ -374,7 +379,39 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, handoffs });
   }
 
+  function requireWriteAuth(req) {
+    if (!sellerAdapter.verifyBearer(req.headers.authorization)) {
+      throw httpError(401, "unauthorized");
+    }
+  }
+
+  function verifyLoopbackOrigin(req) {
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+    const candidates = [];
+    if (typeof origin === "string" && origin.trim() !== "") {
+      candidates.push(origin);
+    }
+    if (typeof referer === "string" && referer.trim() !== "") {
+      candidates.push(referer);
+    }
+    for (const candidate of candidates) {
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch (error) {
+        void error;
+        throw httpError(403, "forbidden_origin");
+      }
+      const hostname = parsed.hostname;
+      if (hostname !== "127.0.0.1" && hostname !== "localhost") {
+        throw httpError(403, "forbidden_origin");
+      }
+    }
+  }
+
   async function handleUpsertHandoff(req, res) {
+    requireWriteAuth(req);
     const payload = await readJsonBody(req);
     const result = await handoffService.upsertHandoff(payload);
     sendJson(res, 200, { ok: true, ...result });
@@ -424,6 +461,7 @@ export function createHubServer({
   }
 
   async function handleCaptchaSolve(req, res) {
+    requireWriteAuth(req);
     const service = requireService("captchaSolverAdapter", captchaSolverAdapter);
     const payload = await readJsonBody(req);
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -456,6 +494,7 @@ export function createHubServer({
   }
 
   async function handleCreateDraft(req, res) {
+    requireWriteAuth(req);
     const service = requireService("listingDraftService", listingDraftService);
     const payload = await readJsonBody(req);
     const draft = await service.createDraft(payload);
@@ -463,6 +502,7 @@ export function createHubServer({
   }
 
   async function handleImportDraft(req, res) {
+    requireWriteAuth(req);
     const service = requireService("listingDraftService", listingDraftService);
     const payload = await readJsonBody(req);
     const source = payload && typeof payload === "object" ? payload : {};
@@ -472,12 +512,14 @@ export function createHubServer({
   }
 
   async function handlePrepareDraft(req, res, draftId) {
+    requireWriteAuth(req);
     const service = requireService("listingDraftService", listingDraftService);
     const draft = await service.prepareDraft(draftId);
     sendJson(res, 200, { ok: true, draft });
   }
 
   async function handlePublishDraft(req, res, draftId) {
+    requireWriteAuth(req);
     const service = requireService("listingDraftService", listingDraftService);
     const payload = await readJsonBody(req);
     const draft = await service.confirmAndPublish(draftId, payload);
@@ -488,6 +530,10 @@ export function createHubServer({
     const url = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${port}`);
     const pathname = url.pathname;
     const method = req.method ?? "GET";
+
+    if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+      verifyLoopbackOrigin(req);
+    }
 
     if (pathname === "/api/v1/health") {
       if (method !== "GET") {

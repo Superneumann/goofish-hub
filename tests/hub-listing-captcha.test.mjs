@@ -267,6 +267,59 @@ test("listing-adapter 参数校验与发布确认红线", async () => {
   assert.equal(liveAdapter.exportYdisksDraftRow({ title: "t", price: "" }).price, null);
 });
 
+test("listing-adapter CLI 参数注入对抗边界全部拦截且不触发 execFileImpl", async (t) => {
+  let execCalls = 0;
+  const countingExec = (file, args, options, done) => {
+    execCalls += 1;
+    done(null, "{}", "");
+  };
+  const adapter = makeListingAdapter(countingExec, { livePublishEnabled: true });
+
+  assert.equal((await adapter.uploadMedia(["-bad-path.png"])).code, "MEDIA_PATH_INVALID");
+  assert.equal((await adapter.uploadMedia(["ok.png", "--dry-run"])).code, "MEDIA_PATH_INVALID");
+  assert.equal((await adapter.uploadMedia(["bad\nname.png"])).code, "MEDIA_PATH_INVALID");
+  assert.equal((await adapter.uploadMedia(["bad\0name.png"])).code, "MEDIA_PATH_INVALID");
+
+  assert.equal((await adapter.recommendCategory({ title: "--dry-run" })).code, "TITLE_INVALID");
+  assert.equal((await adapter.recommendCategory({ title: "bad\ntitle" })).code, "TITLE_INVALID");
+  assert.equal((await adapter.recommendCategory({ title: "bad\0title" })).code, "TITLE_INVALID");
+
+  assert.equal(
+    (await adapter.publishItem({ title: "--dry-run", price: 10 }, { confirmed: true })).code,
+    "DRAFT_INVALID",
+  );
+  assert.equal(
+    (await adapter.publishItem({ title: "bad\ntitle", price: 10 }, { confirmed: true })).code,
+    "DRAFT_INVALID",
+  );
+  assert.equal(
+    (await adapter.publishItem({ title: "正常", description: "bad\ndesc", price: 10 }, { confirmed: true })).code,
+    "DRAFT_INVALID",
+  );
+  assert.equal(
+    (await adapter.publishItem({ title: "正常", price: 10, images: ["-bad-path.png"] }, { confirmed: true })).code,
+    "MEDIA_PATH_INVALID",
+  );
+  assert.equal(
+    (await adapter.publishItem({ title: "正常", price: 10, attrs: ["--dry-run"] }, { confirmed: true })).code,
+    "DRAFT_INVALID",
+  );
+  assert.equal(
+    (await adapter.publishItem({ title: "正常", price: 10, attrs: ["attr\0x"] }, { confirmed: true })).code,
+    "DRAFT_INVALID",
+  );
+
+  const service = makeDraftService(t, { listingAdapter: adapter });
+  const draft = await service.createDraft({ title: "--dry-run", price: 10, images: ["-bad-path.png"] });
+  const prepared = await service.prepareDraft(draft.draftId);
+  assert.equal(prepared.categoryRecommendation, null);
+  const published = await service.confirmAndPublish(draft.draftId, { confirmed: true });
+  assert.equal(published.status, "failed");
+  assert.equal(published.lastError.code, "DRAFT_INVALID");
+
+  assert.equal(execCalls, 0);
+});
+
 test("listing-adapter 精准映射 goofish v0.10.0 参数并支持多图上传与干跑预览", async () => {
   const calls = [];
   const fakeExec = (file, args, options, done) => {

@@ -221,31 +221,34 @@ export const hubApi = {
     ),
   getDrafts: (limit = 50) =>
     requestJson<{ ok: boolean; drafts: ListingDraft[] }>(`/api/v1/listings/drafts?limit=${limit}`),
-  createDraft: (payload: Record<string, unknown>) =>
+  createDraft: (payload: Record<string, unknown>, token?: string) =>
     requestJson<{ ok: boolean; draft: ListingDraft }>("/api/v1/listings/drafts", {
       method: "POST",
       body: payload,
+      token,
     }),
-  importDraftFromHandoff: (handoffId: string) =>
+  importDraftFromHandoff: (handoffId: string, token?: string) =>
     requestJson<{ ok: boolean; draft: ListingDraft }>("/api/v1/listings/drafts/from-handoff", {
       method: "POST",
       body: { handoffId },
+      token,
     }),
-  prepareDraft: (draftId: string) =>
+  prepareDraft: (draftId: string, token?: string) =>
     requestJson<{ ok: boolean; draft: ListingDraft }>(
       `/api/v1/listings/drafts/${encodeURIComponent(draftId)}/prepare`,
-      { method: "POST" },
+      { method: "POST", token },
     ),
-  publishDraft: (draftId: string, confirm: boolean) =>
+  publishDraft: (draftId: string, confirm: boolean, token?: string) =>
     requestJson<{ ok: boolean; draft: ListingDraft }>(
       `/api/v1/listings/drafts/${encodeURIComponent(draftId)}/publish`,
-      { method: "POST", body: { confirm } },
+      { method: "POST", body: { confirm }, token },
     ),
   getHandoffs: () => requestJson<{ ok: boolean; handoffs: HandoffRecord[] }>("/api/v1/handoffs"),
-  upsertHandoff: (record: Partial<HandoffRecord>) =>
+  upsertHandoff: (record: Partial<HandoffRecord>, token?: string) =>
     requestJson<{ ok: boolean; record?: HandoffRecord }>("/api/v1/handoffs", {
       method: "POST",
       body: record,
+      token,
     }),
 };
 

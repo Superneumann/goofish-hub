@@ -34,6 +34,7 @@ import { type ListingDraft, formatHubError, formatTime, hubApi } from "@/lib/api
 
 interface DraftsPanelProps {
   drafts: ListingDraft[];
+  token?: string;
   onRefresh: () => Promise<void>;
 }
 
@@ -72,7 +73,7 @@ function firstImageSrc(draft: ListingDraft): string | null {
   return first ?? null;
 }
 
-export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
+export function DraftsPanel({ drafts, token, onRefresh }: DraftsPanelProps) {
   const [createOpen, setCreateOpen] = React.useState(false);
   const [selectedDraft, setSelectedDraft] = React.useState<ListingDraft | null>(null);
   const [publishTarget, setPublishTarget] = React.useState<ListingDraft | null>(null);
@@ -105,13 +106,16 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
-      await hubApi.createDraft({
-        title: title.trim(),
-        description: description.trim(),
-        price: price.trim() === "" ? null : Number(price),
-        categoryId: categoryId.trim() || null,
-        images,
-      });
+      await hubApi.createDraft(
+        {
+          title: title.trim(),
+          description: description.trim(),
+          price: price.trim() === "" ? null : Number(price),
+          categoryId: categoryId.trim() || null,
+          images,
+        },
+        token,
+      );
       toast.success("上架草稿已创建");
       setTitle("");
       setDescription("");
@@ -129,7 +133,7 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
   const handlePrepare = async (draft: ListingDraft) => {
     setBusyId(draft.draftId);
     try {
-      const result = await hubApi.prepareDraft(draft.draftId);
+      const result = await hubApi.prepareDraft(draft.draftId, token);
       toast.success("已完成离线准备与 Dry-Run 校验");
       setSelectedDraft(result.draft);
       await onRefresh();
@@ -144,7 +148,7 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
     if (!publishTarget) return;
     setBusyId(publishTarget.draftId);
     try {
-      const result = await hubApi.publishDraft(publishTarget.draftId, true);
+      const result = await hubApi.publishDraft(publishTarget.draftId, true, token);
       toast.success("草稿发布流程已返回结果");
       setSelectedDraft(result.draft);
       setPublishTarget(null);
