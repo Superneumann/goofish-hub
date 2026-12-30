@@ -243,22 +243,20 @@ export function DraftsPanel({ drafts, token, onRefresh }: DraftsPanelProps) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>商品上架草稿箱</CardTitle>
-              <CardDescription>
-                默认仅执行草稿维护与离线 Dry-Run 参数校验；生产发布受环境变量开关与二次确认双重保护。
-              </CardDescription>
-            </div>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <Plus className="size-4" />
-              新建草稿
-            </Button>
+        <CardHeader className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between md:gap-6">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <CardTitle>商品上架草稿箱</CardTitle>
+            <CardDescription className="leading-relaxed">
+              默认仅执行草稿维护与离线 Dry-Run 参数校验；生产发布受环境变量开关与二次确认双重保护。
+            </CardDescription>
           </div>
+          <Button size="sm" className="shrink-0" onClick={() => setCreateOpen(true)}>
+            <Plus className="size-4" />
+            新建草稿
+          </Button>
         </CardHeader>
         <CardContent className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <Input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}

@@ -188,18 +188,18 @@ export function PricingPanel({
   return (
     <div className="space-y-4">
       {authError ? (
-        <div className="callout-accent callout-accent--danger flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 space-y-0.5">
+        <div className="callout-accent callout-accent--danger flex flex-wrap items-center justify-between gap-4 px-4 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-xs font-semibold">需要会话 Bearer Token</p>
             <p className="truncate text-xs opacity-90">{authError}</p>
           </div>
-          <Button size="sm" variant="outline" onClick={onOpenTokenDialog}>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={onOpenTokenDialog}>
             设置会话 Token
           </Button>
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-lg border border-border bg-card px-4 py-2.5 text-xs text-muted-foreground">
         <span>
           规则总数 <strong className="text-foreground tabular-nums">{ruleCount}</strong>
         </span>
@@ -218,29 +218,27 @@ export function PricingPanel({
       </div>
 
       <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>阶梯议价规则（底价硬护栏）</CardTitle>
-              <CardDescription>
-                所有 LLM 回复均受底价护栏校验，低于当前轮次底价自动回退规则模板；生产开关未开启时透传给默认回复。
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={importing}
-                onClick={handleImportSamples}
-              >
-                <Sparkles className="size-4" />
-                {importing ? "导入中..." : "导入虚拟资料示例"}
-              </Button>
-              <Button size="sm" onClick={() => openEditor()}>
-                <Plus className="size-4" />
-                新增规则
-              </Button>
-            </div>
+        <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between lg:gap-6">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <CardTitle>阶梯议价规则（底价硬护栏）</CardTitle>
+            <CardDescription className="leading-relaxed">
+              所有 LLM 回复均受底价护栏校验，低于当前轮次底价自动回退规则模板；生产开关未开启时透传给默认回复。
+            </CardDescription>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={importing}
+              onClick={handleImportSamples}
+            >
+              <Sparkles className="size-4" />
+              {importing ? "导入中..." : "导入虚拟资料示例"}
+            </Button>
+            <Button size="sm" onClick={() => openEditor()}>
+              <Plus className="size-4" />
+              新增规则
+            </Button>
           </div>
         </CardHeader>
         <CardContent>

@@ -173,19 +173,17 @@ export function HandoffsPanel({
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>跨项目标准交接（Handoff Envelope）</CardTitle>
-              <CardDescription>
-                对齐 workstation 交接契约：按 handoff_id 去重与 revision 单调递增，不共享凭据、不互连数据库。
-              </CardDescription>
-            </div>
-            <Button size="sm" onClick={() => setDialogOpen(true)}>
-              <Plus className="size-4" />
-              写入交接单
-            </Button>
+        <CardHeader className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between md:gap-6">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <CardTitle>跨项目标准交接（Handoff Envelope）</CardTitle>
+            <CardDescription className="leading-relaxed">
+              对齐 workstation 交接契约：按 handoff_id 去重与 revision 单调递增，不共享凭据、不互连数据库。
+            </CardDescription>
           </div>
+          <Button size="sm" className="shrink-0" onClick={() => setDialogOpen(true)}>
+            <Plus className="size-4" />
+            写入交接单
+          </Button>
         </CardHeader>
         <CardContent>
           <DataTable

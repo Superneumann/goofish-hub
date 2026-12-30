@@ -127,19 +127,23 @@ export function EventsPanel({ monitorEvents, sellerEvents, onRefresh }: EventsPa
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <CardTitle>实时事件流（监控线索与卖家回调）</CardTitle>
-              <CardDescription>
-                只读观测本机持久化事件日志；可发送本地模拟线索验证 Webhook 通道，无需真实账号。
-              </CardDescription>
-            </div>
-            <Button size="sm" variant="outline" disabled={sendingMock} onClick={handleSendSampleMonitor}>
-              <FlaskConical className="size-4" />
-              {sendingMock ? "写入中..." : "写入模拟监控线索"}
-            </Button>
+        <CardHeader className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between md:gap-6">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <CardTitle>实时事件流（监控线索与卖家回调）</CardTitle>
+            <CardDescription className="leading-relaxed">
+              只读观测本机持久化事件日志；可发送本地模拟线索验证 Webhook 通道，无需真实账号。
+            </CardDescription>
           </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="shrink-0"
+            disabled={sendingMock}
+            onClick={handleSendSampleMonitor}
+          >
+            <FlaskConical className="size-4" />
+            {sendingMock ? "写入中..." : "写入模拟监控线索"}
+          </Button>
         </CardHeader>
         <CardContent>
           <Tabs defaultValue="monitor">

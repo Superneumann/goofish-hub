@@ -94,9 +94,9 @@ export function OpsPanel({ alerts, followups }: OpsPanelProps) {
 
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="space-y-1.5">
         <CardTitle>运营增强与告警归集</CardTitle>
-        <CardDescription>
+        <CardDescription className="leading-relaxed">
           统一追踪擦亮连续失败告警、风控阻断事件与评价感谢跟进防重台账（默认干跑，不会误发消息）。
         </CardDescription>
       </CardHeader>
