@@ -21,7 +21,7 @@
     }
     return {
       code: raw.code.trim().slice(0, 64),
-      action: typeof raw.action === "string" && raw.action !== "" ? raw.action : "list",
+      action: raw.action === "detail" ? "detail" : "list",
       url: toText(raw.url)
     };
   }

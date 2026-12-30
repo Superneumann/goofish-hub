@@ -23,6 +23,65 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim() !== "";
 }
 
+function expandIpv6(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const value = raw.trim().toLowerCase();
+  if (!value.includes(":")) {
+    return null;
+  }
+  const zoneStripped = value.split("%")[0];
+  const halves = zoneStripped.split("::");
+  if (halves.length > 2) {
+    return null;
+  }
+  const parseGroup = (group) => {
+    if (group === "") {
+      return [];
+    }
+    return group.split(":");
+  };
+  const left = parseGroup(halves[0]);
+  const right = halves.length === 2 ? parseGroup(halves[1]) : [];
+  let groups;
+  if (halves.length === 2) {
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) {
+      return null;
+    }
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    groups = left;
+  }
+  if (groups.length !== 8) {
+    return null;
+  }
+  const normalized = [];
+  for (const part of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) {
+      return null;
+    }
+    normalized.push(parseInt(part, 16).toString(16));
+  }
+  return normalized;
+}
+
+function normalizeIp(ip) {
+  if (typeof ip !== "string") {
+    return "";
+  }
+  const trimmed = ip.trim().toLowerCase();
+  if (trimmed === "") {
+    return "";
+  }
+  if (trimmed.includes(":")) {
+    const expanded = expandIpv6(trimmed);
+    return expanded ? expanded.join(":") : trimmed;
+  }
+  return trimmed;
+}
+
 export function maskIp(ip) {
   if (typeof ip !== "string") {
     return "unknown";
@@ -32,11 +91,11 @@ export function maskIp(ip) {
     return "unknown";
   }
   if (trimmed.includes(":")) {
-    const parts = trimmed.split(":").filter((part) => part !== "");
-    if (parts.length < 2) {
+    const expanded = expandIpv6(trimmed);
+    if (!expanded) {
       return "unknown";
     }
-    return `${parts[0]}:${parts[1]}:*:*`;
+    return `${expanded[0]}:${expanded[1]}:*:*`;
   }
   const octets = trimmed.split(".");
   if (octets.length !== 4) {
@@ -55,12 +114,20 @@ export function maskIp(ip) {
 }
 
 function hashIp(ip, salt) {
-  return crypto.createHash("sha256").update(`${salt}:${String(ip)}`).digest("hex");
+  return crypto.createHash("sha256").update(`${salt}:${normalizeIp(ip)}`).digest("hex");
 }
 
 function toFiniteNumber(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function toOptionalFiniteNumber(value) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function truncateString(value, maxLength) {
@@ -362,24 +429,15 @@ export function createRiskGuardService({
   }
 
   async function getOverview() {
-    const state = await store.updateState(
-      STATE_NAMESPACE,
-      (raw) => {
-        const next = normalizeState(raw);
-        const salt = ensureSalt(next);
-        const now = nowMs();
-        for (const entry of Object.values(next.egress_ledger)) {
-          if (entry && typeof entry === "object") {
-            trimEgressWindows(entry, now);
-          }
-        }
-        recomputeGlobalState(next);
-        next.updated_at = new Date(now).toISOString();
-        void salt;
-        return next;
-      },
-      initialState(),
-    );
+    const raw = await store.readState(STATE_NAMESPACE, initialState());
+    const state = normalizeState(raw);
+    const now = nowMs();
+    for (const entry of Object.values(state.egress_ledger)) {
+      if (entry && typeof entry === "object") {
+        trimEgressWindows(entry, now);
+      }
+    }
+    recomputeGlobalState(state);
     const ledger = {};
     for (const [id, entry] of Object.entries(state.egress_ledger || {})) {
       if (entry && typeof entry === "object") {
@@ -414,9 +472,10 @@ export function createRiskGuardService({
         const now = nowMs();
         const hasIp = isNonEmptyString(publicIp);
         const probeOk = Boolean(ok) && hasIp;
+        const newHostHash = hasIp ? hashIp(publicIp, salt) : null;
         next.host_network = {
           direct_public_ip_masked: hasIp ? maskIp(publicIp) : "unknown",
-          direct_public_ip_hash: hasIp ? hashIp(publicIp, salt) : null,
+          direct_public_ip_hash: newHostHash,
           last_probed_at: new Date(now).toISOString(),
           probe_ok: probeOk,
         };
@@ -425,6 +484,37 @@ export function createRiskGuardService({
           ok: probeOk,
           direct_public_ip_masked: next.host_network.direct_public_ip_masked,
         });
+
+        for (const [id, rawEntry] of Object.entries(next.egress_ledger)) {
+          if (!rawEntry || typeof rawEntry !== "object") {
+            continue;
+          }
+          const entry = ensureEgress(next, id);
+          if (entry.requires_ip_isolation === false) {
+            continue;
+          }
+          if (!probeOk || !newHostHash) {
+            if (entry.isolation_ok || entry.health_status === "HEALTHY") {
+              entry.isolation_ok = false;
+              entry.health_status = "FAIL_CLOSED";
+              entry.updated_at = new Date(now).toISOString();
+              pushRecentEvent(next, now, {
+                type: "HOST_PROBE_REQUIRED",
+                egress_id: id,
+              });
+            }
+          } else if (entry.public_ip_hash && entry.public_ip_hash === newHostHash) {
+            entry.isolation_ok = false;
+            entry.health_status = "FAIL_CLOSED";
+            entry.updated_at = new Date(now).toISOString();
+            pushRecentEvent(next, now, {
+              type: "IP_ISOLATION_VIOLATION",
+              egress_id: id,
+              public_ip_masked: entry.public_ip_masked,
+            });
+          }
+        }
+
         recomputeGlobalState(next);
         next.updated_at = new Date(now).toISOString();
         return next;
@@ -445,6 +535,7 @@ export function createRiskGuardService({
         const entry = ensureEgress(next, egressId);
         const probeOk = Boolean(ok) && isNonEmptyString(publicIp);
         const ipHash = isNonEmptyString(publicIp) ? hashIp(publicIp, salt) : null;
+        const hostProbeOk = next.host_network.probe_ok === true;
         const hostHash = next.host_network.direct_public_ip_hash;
         const requiresIsolation = entry.requires_ip_isolation !== false;
         const overlapsHost = Boolean(ipHash && hostHash && ipHash === hostHash);
@@ -457,6 +548,13 @@ export function createRiskGuardService({
         if (!probeOk) {
           entry.isolation_ok = false;
           entry.health_status = "FAIL_CLOSED";
+        } else if (requiresIsolation && (!hostProbeOk || !hostHash)) {
+          entry.isolation_ok = false;
+          entry.health_status = "FAIL_CLOSED";
+          pushRecentEvent(next, now, {
+            type: "HOST_PROBE_REQUIRED",
+            egress_id: egressId,
+          });
         } else if (overlapsHost && requiresIsolation) {
           entry.isolation_ok = false;
           entry.health_status = "FAIL_CLOSED";
@@ -492,25 +590,15 @@ export function createRiskGuardService({
 
   async function checkPermit({ egressId, action = "detail" } = {}) {
     const normalizedAction = action === "list" ? "list" : "detail";
-    const state = await store.updateState(
-      STATE_NAMESPACE,
-      (raw) => {
-        const next = normalizeState(raw);
-        ensureSalt(next);
-        const now = nowMs();
-        for (const entry of Object.values(next.egress_ledger)) {
-          if (entry && typeof entry === "object") {
-            trimEgressWindows(entry, now);
-          }
-        }
-        recomputeGlobalState(next);
-        next.updated_at = new Date(now).toISOString();
-        return next;
-      },
-      initialState(),
-    );
-
+    const raw = await store.readState(STATE_NAMESPACE, initialState());
+    const state = normalizeState(raw);
     const now = nowMs();
+    for (const entry of Object.values(state.egress_ledger)) {
+      if (entry && typeof entry === "object") {
+        trimEgressWindows(entry, now);
+      }
+    }
+    recomputeGlobalState(state);
     if (state.global_guard.kill_switch) {
       return { allowed: false, reason: "GLOBAL_KILL_SWITCH", retry_after_sec: 3600 };
     }
@@ -730,7 +818,8 @@ export function createRiskGuardService({
     const monthPart = String(month.getUTCMonth() + 1).padStart(2, "0");
     const batchSource = typeof source === "string" && source.trim() !== "" ? source : "ext_passive";
     const batchEgress =
-      typeof egressId === "string" && egressId.trim() !== "" ? egressId : "egress-ext-passive";
+      typeof egressId === "string" && egressId.trim() !== "" ? egressId.trim() : "egress-ext-passive";
+    requireEgressId(batchEgress);
 
     const records = [];
     for (const item of items) {
@@ -752,9 +841,9 @@ export function createRiskGuardService({
         egress_id: batchEgress,
         item_id: itemId,
         title: truncateString(typeof item.title === "string" ? item.title : "", 80),
-        price: toFiniteNumber(item.price),
-        wantCnt: toFiniteNumber(item.wantCnt),
-        browseCnt: toFiniteNumber(item.browseCnt),
+        price: toOptionalFiniteNumber(item.price),
+        wantCnt: toOptionalFiniteNumber(item.wantCnt),
+        browseCnt: toOptionalFiniteNumber(item.browseCnt),
         status: truncateString(typeof item.status === "string" ? item.status : "", 32),
       });
     }

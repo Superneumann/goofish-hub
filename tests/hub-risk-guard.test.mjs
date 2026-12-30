@@ -188,7 +188,6 @@ test("正常路径：探活、permit、配额累计与被动快照落盘脱敏",
   for (const forbidden of ["cookie", "token", "headers", "authorization", "secret-cookie", "secret-token", "secret-auth"]) {
     assert.equal(content.includes(forbidden), false, `脏字段 ${forbidden} 不应落盘`);
   }
-  assert.ok(dataDir);
 });
 
 test("对抗边界 1：滑动窗口跨整点突刺仍拒绝，满一小时后恢复", async () => {
@@ -351,7 +350,12 @@ test("对抗边界 3：并发重入不丢计数、退避持久化与重启恢复
     assert.equal(risk1.health_status, "COOLDOWN");
     assert.equal(risk1.cooldown_until, now + 3_600_000);
 
-    const restarted = createGuard({ dir, nowImpl, store, config: { guard: { detailPerHour: 500, detailPerDay: 5000 } } });
+    const restarted = createGuard({
+      dir,
+      nowImpl,
+      store: createJsonStore(dir),
+      config: { guard: { detailPerHour: 500, detailPerDay: 5000 } },
+    });
     const persistedView = await restarted.service.getOverview();
     assert.equal(persistedView.egress_ledger["eg-1"].health_status, "COOLDOWN");
     assert.equal(persistedView.egress_ledger["eg-1"].backoff.level, 1);
@@ -449,4 +453,153 @@ test("对抗边界 3：超大批次返回 400，未隔离出口 ackManualReset �
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("P0-1：主机未探活、探活失败或主机 IP 变更为同 IP 均触发 fail-closed", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+
+    const beforeHost = await service.updateEgressProbe({
+      egressId: "eg-early",
+      ok: true,
+      publicIp: "198.51.100.20",
+    });
+    assert.equal(beforeHost.isolation_ok, false);
+    assert.equal(beforeHost.health_status, "FAIL_CLOSED");
+    assert.equal((await service.checkPermit({ egressId: "eg-early" })).allowed, false);
+
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: false });
+    const afterHostFail = await service.updateEgressProbe({
+      egressId: "eg-host-fail",
+      ok: true,
+      publicIp: "198.51.100.21",
+    });
+    assert.equal(afterHostFail.isolation_ok, false);
+    assert.equal(afterHostFail.health_status, "FAIL_CLOSED");
+
+    await probeHealthy(service, "eg-live", "203.0.113.10", "198.51.100.22");
+    assert.equal((await service.checkPermit({ egressId: "eg-live" })).allowed, true);
+
+    await service.updateHostProbe({ publicIp: "198.51.100.22", ok: true });
+    const collided = await service.getOverview();
+    assert.equal(collided.egress_ledger["eg-live"].isolation_ok, false);
+    assert.equal(collided.egress_ledger["eg-live"].health_status, "FAIL_CLOSED");
+    assert.equal(
+      (await service.checkPermit({ egressId: "eg-live" })).reason,
+      "EGRESS_FAIL_CLOSED_OR_UNISOLATED",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1-1：IPv6 等价写法规范化后触发重合拦截且掩码准确", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    assert.equal(maskIp("2001:db8::1"), "2001:db8:*:*");
+    assert.equal(maskIp("2001:0db8::1"), "2001:db8:*:*");
+    assert.equal(maskIp("2001:db8:0:0:0:0:0:1"), "2001:db8:*:*");
+    assert.equal(maskIp("2001::1"), "2001:0:*:*");
+
+    await service.updateHostProbe({ publicIp: "2001:db8::1", ok: true });
+    for (const candidate of ["2001:0db8::1", "2001:db8:0:0:0:0:0:1", " 2001:DB8::1 "]) {
+      const res = await service.updateEgressProbe({
+        egressId: "eg-v6",
+        ok: true,
+        publicIp: candidate,
+      });
+      assert.equal(res.isolation_ok, false);
+      assert.equal(res.health_status, "FAIL_CLOSED");
+      assert.equal(res.public_ip_masked, "2001:db8:*:*");
+    }
+    const overview = await service.getOverview();
+    assert.ok(overview.recent_events.some((ev) => ev.type === "IP_ISOLATION_VIOLATION"));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1-4：只读 getOverview 与 checkPermit 不写盘也不改变 updated_at", async () => {
+  const dir = createTempDir();
+  try {
+    let now = Date.UTC(2026, 11, 30, 12, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await probeHealthy(service);
+
+    const stateFile = path.join(dir, "state", "risk_guard.json");
+    const mtimeBefore = fs.statSync(stateFile).mtimeMs;
+    const overviewBefore = await service.getOverview();
+    const updatedBefore = overviewBefore.updated_at;
+
+    now += 60_000;
+    const permit = await service.checkPermit({ egressId: "eg-1", action: "detail" });
+    assert.equal(permit.allowed, true);
+    const overviewAfter = await service.getOverview();
+    assert.equal(overviewAfter.updated_at, updatedBefore);
+    assert.equal(fs.statSync(stateFile).mtimeMs, mtimeBefore);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("P2 与回归缺口：kill-switch、list/day 配额、null 数值、非法 egressId、端到端 risk_signal 与 ack-reset 400", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { service } = createGuard({
+    dir,
+    config: { guard: { listPerHour: 2, detailPerHour: 10, detailPerDay: 2 } },
+  });
+  await probeHealthy(service);
+
+  await service.setKillSwitch(true, "emergency");
+  assert.equal((await service.checkPermit({ egressId: "eg-1" })).reason, "GLOBAL_KILL_SWITCH");
+  await service.setKillSwitch(false);
+  assert.equal((await service.checkPermit({ egressId: "eg-1" })).allowed, true);
+
+  await service.reportOutcome({ egressId: "eg-1", action: "list", outcome: "success" });
+  await service.reportOutcome({ egressId: "eg-1", action: "list", outcome: "success" });
+  assert.equal((await service.checkPermit({ egressId: "eg-1", action: "list" })).reason, "LIST_HOURLY_QUOTA_EXCEEDED");
+
+  await service.reportOutcome({ egressId: "eg-1", action: "detail", outcome: "success" });
+  await service.reportOutcome({ egressId: "eg-1", action: "detail", outcome: "success" });
+  assert.equal((await service.checkPermit({ egressId: "eg-1", action: "detail" })).reason, "DETAIL_DAILY_QUOTA_EXCEEDED");
+
+  await assert.rejects(
+    () => service.recordPassiveSnapshots({ egressId: "../bad egress!", items: [{ item_id: "1" }] }),
+    (error) => error && error.statusCode === 400,
+  );
+  await service.recordPassiveSnapshots({
+    egressId: "eg-null",
+    items: [{ item_id: "item-null", title: "缺值商品", price: null, wantCnt: undefined, browseCnt: "" }],
+  });
+  const trendsDir = path.join(dir, "trends");
+  const trendFile = fs.readdirSync(trendsDir).find((name) => name.endsWith(".ndjson"));
+  const saved = JSON.parse(fs.readFileSync(path.join(trendsDir, trendFile), "utf8").trim());
+  assert.equal(saved.price, null);
+  assert.equal(saved.wantCnt, null);
+  assert.equal(saved.browseCnt, null);
+
+  const server = await startGuardServer(t, { ingestToken: "ingest-secret", agentToken: "agent-secret" });
+  const badUri = await fetch(`${server.baseUrl}/api/v1/guard/egress/%E0%A4%A/ack-reset`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer agent-secret" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(badUri.status, 400);
+
+  const e2eRisk = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-hub-ingest-token": "ingest-secret" },
+    body: JSON.stringify({
+      egress_id: "eg-e2e",
+      risk_signal: { code: "RGV587", action: "detail" },
+      items: [],
+    }),
+  });
+  assert.equal(e2eRisk.status, 200);
+  const afterE2e = await (await fetch(`${server.baseUrl}/api/v1/guard/overview`)).json();
+  assert.equal(afterE2e.guard.egress_ledger["eg-e2e"].health_status, "COOLDOWN");
+  assert.equal(afterE2e.guard.egress_ledger["eg-e2e"].counters.window_1h.detail_reads, 1);
 });

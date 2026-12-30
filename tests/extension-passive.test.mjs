@@ -46,7 +46,7 @@ async function settle(rounds = 8) {
   }
 }
 
-function loadMainHook({ fetchImpl, riskCheck } = {}) {
+function loadMainHook({ fetchImpl } = {}) {
   const emitted = [];
   const accessed = [];
   const forbidden = createSentinelForbiddenGlobals(accessed);
@@ -104,9 +104,6 @@ function loadMainHook({ fetchImpl, riskCheck } = {}) {
     setTimeout,
     clearTimeout,
   };
-  if (riskCheck) {
-    riskCheck(sandbox);
-  }
   vm.createContext(sandbox);
   vm.runInContext(readExtensionFile("main-hook.js"), sandbox, { filename: "main-hook.js" });
   return { win, sandbox, emitted, accessed, MockXMLHttpRequest };
@@ -664,5 +661,116 @@ test("sw.js drops poisoned 400 payload and continues flushing next batch", async
   await settle();
   assert.equal(calls, 2);
   assert.deepEqual(plain(bodies[1].items), [{ item_id: "good-2" }]);
+});
+
+test("P1-2：sw.js 在途 fetch 返回时保留后到达的新 risk_signal", async () => {
+  const sentBodies = [];
+  let resolveFirst;
+  const firstResponse = new Promise((resolve) => {
+    resolveFirst = resolve;
+  });
+  const env = loadServiceWorker({
+    storageData: { ingestToken: "tok-1" },
+    fetchImpl: (url, init) => {
+      sentBodies.push(JSON.parse(init.body));
+      if (sentBodies.length === 1) {
+        return firstResponse;
+      }
+      return Promise.resolve({ status: 200, ok: true });
+    },
+  });
+  const listener = env.messageListeners[0];
+  listener({ type: "passive_batch", risk_signal: { code: "RGV587", action: "list" }, items: [] }, {}, () => {});
+  env.runTimers();
+  await settle();
+  assert.equal(sentBodies.length, 1);
+
+  listener(
+    { type: "passive_batch", risk_signal: { code: "FAIL_SYS_USER_VALIDATE", action: "detail" }, items: [] },
+    {},
+    () => {},
+  );
+  resolveFirst({ status: 200, ok: true });
+  await settle();
+  env.runTimers();
+  await settle();
+  assert.equal(sentBodies.length, 2);
+  assert.equal(sentBodies[1].risk_signal.code, "FAIL_SYS_USER_VALIDATE");
+  assert.equal(sentBodies[1].risk_signal.action, "detail");
+});
+
+test("P1-3：main-hook 不被卡片壳 id 吞掉真实商品，可采单品对象并按 detail URL 推断 action", async () => {
+  const cardPayload = jsonpWrap({
+    data: {
+      cardList: [{ id: "card-shell-1", item: { itemId: "999001", title: "真实商品", price: "29.9", wantCnt: 12 } }],
+    },
+  });
+  const detailPayload = jsonpWrap({
+    data: {
+      itemDO: { itemId: "888002", title: "单品详情", price: "99", browseCnt: 120 },
+    },
+  });
+  const detailRiskUrl = "https://h5api.m.goofish.com/h5/mtop.taobao.idle.awesome.detail/1.0/";
+  const detailRiskPayload = jsonpWrap({ ret: ["RGV587_ERROR:SM::限流"] });
+
+  const { win, emitted } = loadMainHook({
+    fetchImpl: (input) => {
+      const targetUrl = typeof input === "string" ? input : input && input.href ? input.href : input.url;
+      let text = cardPayload;
+      if (targetUrl.includes("awesome.detail")) {
+        text = detailRiskPayload;
+      } else if (targetUrl.includes("item.do")) {
+        text = detailPayload;
+      }
+      return Promise.resolve({
+        clone() {
+          return { text: () => Promise.resolve(text) };
+        },
+      });
+    },
+  });
+
+  await win.fetch(MTOP_URL);
+  await win.fetch(new URL("https://h5api.m.goofish.com/h5/mtop.idle.item.do/1.0/"));
+  await win.fetch(detailRiskUrl);
+  await settle();
+
+  assert.equal(emitted.length, 3);
+  assert.deepEqual(plain(emitted[0].message.items.map((x) => x.item_id)), ["999001"]);
+  assert.deepEqual(plain(emitted[1].message.items.map((x) => x.item_id)), ["888002"]);
+  assert.equal(emitted[2].message.risk_signal.action, "detail");
+});
+
+test("P2-3：isolated-bridge 收窄非法 action，sw.js 记录 HTTP 500 与网络异常状态", async () => {
+  const { win, sent, listeners } = loadBridge();
+  listeners[0](
+    rawEvent(win, {
+      data: {
+        channel: CHANNEL,
+        risk_signal: { code: "RGV587", action: "arbitrary_evil", url: "https://h5api.m.goofish.com/" },
+        items: [],
+      },
+    }),
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].risk_signal.action, "list");
+
+  const env500 = loadServiceWorker({
+    storageData: { ingestToken: "tok-1" },
+    fetchImpl: () => Promise.resolve({ status: 500, ok: false }),
+  });
+  env500.messageListeners[0](passiveBatch([{ item_id: "x1" }]), {}, () => {});
+  env500.runTimers();
+  await settle();
+  assert.ok(env500.storageSets.some((entry) => entry.lastSyncStatus && entry.lastSyncStatus.status === 500 && entry.lastSyncStatus.reason === "http_error"));
+
+  const envNet = loadServiceWorker({
+    storageData: { ingestToken: "tok-1" },
+    fetchImpl: () => Promise.reject(new Error("offline")),
+  });
+  envNet.messageListeners[0](passiveBatch([{ item_id: "x2" }]), {}, () => {});
+  envNet.runTimers();
+  await settle();
+  assert.ok(envNet.storageSets.some((entry) => entry.lastSyncStatus && entry.lastSyncStatus.status === 0 && entry.lastSyncStatus.reason === "network_error"));
 });
 

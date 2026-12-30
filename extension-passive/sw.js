@@ -112,7 +112,7 @@ async function flushOnce() {
     });
     if (response.status === 400 || response.status === 413 || response.status === 415) {
       queueItems = queueItems.slice(items.length);
-      if (riskSignal) {
+      if (riskSignal && queueRisk === riskSignal) {
         queueRisk = null;
       }
       await storageSet({
@@ -142,7 +142,7 @@ async function flushOnce() {
     }
     if (response.ok) {
       queueItems = queueItems.slice(items.length);
-      if (riskSignal) {
+      if (riskSignal && queueRisk === riskSignal) {
         queueRisk = null;
       }
       await storageSet({
@@ -155,9 +155,23 @@ async function flushOnce() {
       if (queueItems.length > 0 || queueRisk) {
         scheduleFlush(THROTTLE_MS);
       }
+      return;
     }
+    await storageSet({
+      lastSyncStatus: {
+        status: response.status,
+        ts: Date.now(),
+        reason: "http_error"
+      }
+    });
   } catch (error) {
-    // network failure: leave queued items, rely on next signal, never loop
+    await storageSet({
+      lastSyncStatus: {
+        status: 0,
+        ts: Date.now(),
+        reason: "network_error"
+      }
+    });
   } finally {
     flushing = false;
   }

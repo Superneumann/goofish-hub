@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -136,6 +137,7 @@ export function createHubServer({
   opsEnhancer = null,
   captchaSolverAdapter = null,
   listingDraftService = null,
+  riskGuard = null,
 } = {}) {
   const settings = config && typeof config === "object" ? config : {};
   requireDependency("store", store, ["appendEvent", "listEvents", "readHandoffs", "writeHandoffs"]);
@@ -165,6 +167,18 @@ export function createHubServer({
       "importFromHandoff",
       "prepareDraft",
       "confirmAndPublish",
+    ]);
+  }
+  if (riskGuard !== null) {
+    requireDependency("riskGuard", riskGuard, [
+      "getOverview",
+      "updateHostProbe",
+      "updateEgressProbe",
+      "checkPermit",
+      "reportOutcome",
+      "setKillSwitch",
+      "ackManualReset",
+      "recordPassiveSnapshots",
     ]);
   }
 
@@ -385,7 +399,7 @@ export function createHubServer({
     }
   }
 
-  function verifyLoopbackOrigin(req) {
+  function verifyLoopbackOrigin(req, { allowExtensionOrigin = false } = {}) {
     const origin = req.headers.origin;
     const referer = req.headers.referer;
     const candidates = [];
@@ -402,6 +416,9 @@ export function createHubServer({
       } catch (error) {
         void error;
         throw httpError(403, "forbidden_origin");
+      }
+      if (allowExtensionOrigin && parsed.protocol === "chrome-extension:") {
+        continue;
       }
       const hostname = parsed.hostname;
       if (hostname !== "127.0.0.1" && hostname !== "localhost") {
@@ -526,13 +543,143 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, draft });
   }
 
+  function requireIngestAuth(req) {
+    const configured = config?.guard?.ingestToken;
+    if (typeof configured !== "string" || configured.trim() === "") {
+      throw httpError(503, "ingest_token_not_configured");
+    }
+    const provided = req.headers["x-hub-ingest-token"];
+    const providedValue = typeof provided === "string" ? provided : "";
+    const expected = Buffer.from(configured, "utf8");
+    const actual = Buffer.from(providedValue, "utf8");
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+      throw httpError(401, "invalid_ingest_token");
+    }
+  }
+
+  function pickField(source, snake, camel) {
+    if (!source || typeof source !== "object") {
+      return undefined;
+    }
+    return source[snake] !== undefined ? source[snake] : source[camel];
+  }
+
+  async function handleGuardOverview(res) {
+    const service = requireService("risk_guard", riskGuard);
+    const guard = await service.getOverview();
+    sendJson(res, 200, { ok: true, guard });
+  }
+
+  async function handleGuardPermit(res, url) {
+    const service = requireService("risk_guard", riskGuard);
+    const egressId = url.searchParams.get("egress_id") ?? "";
+    const actionParam = url.searchParams.get("action");
+    const action = actionParam === null || actionParam.trim() === "" ? "detail" : actionParam;
+    const result = await service.checkPermit({ egressId, action });
+    const statusCode = result?.allowed === true ? 200 : 429;
+    sendJson(res, statusCode, { ok: statusCode === 200, ...result });
+  }
+
+  async function handleGuardHostProbe(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireWriteAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const host_network = await service.updateHostProbe({
+      publicIp: pickField(source, "public_ip", "publicIp"),
+      ok: source.ok === undefined ? true : source.ok,
+    });
+    sendJson(res, 200, { ok: true, host_network });
+  }
+
+  async function handleGuardEgressProbe(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireWriteAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egress = await service.updateEgressProbe({
+      egressId: pickField(source, "egress_id", "egressId"),
+      ok: source.ok,
+      publicIp: pickField(source, "public_ip", "publicIp"),
+      meta: source.meta && typeof source.meta === "object" ? source.meta : {},
+    });
+    sendJson(res, 200, { ok: true, egress });
+  }
+
+  async function handleGuardReport(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireWriteAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egress = await service.reportOutcome({
+      egressId: pickField(source, "egress_id", "egressId"),
+      source: source.source ?? "unknown",
+      action: source.action ?? "detail",
+      outcome: source.outcome ?? "success",
+      riskCode: pickField(source, "risk_code", "riskCode") ?? null,
+    });
+    sendJson(res, 200, { ok: true, egress });
+  }
+
+  async function handleGuardKillSwitch(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireWriteAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const global_guard = await service.setKillSwitch(Boolean(source.enabled), source.reason ?? null);
+    sendJson(res, 200, { ok: true, global_guard });
+  }
+
+  async function handleGuardAckReset(req, res, egressId) {
+    const service = requireService("risk_guard", riskGuard);
+    requireWriteAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egress = await service.ackManualReset({ egressId, note: source.note ?? "" });
+    sendJson(res, 200, { ok: true, egress });
+  }
+
+  async function handleIngestPassive(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireIngestAuth(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egressId = pickField(source, "egress_id", "egressId") || "egress-ext-passive";
+    const riskSignal = source.risk_signal;
+    if (
+      riskSignal &&
+      typeof riskSignal === "object" &&
+      !Array.isArray(riskSignal) &&
+      typeof riskSignal.code === "string" &&
+      riskSignal.code.trim() !== ""
+    ) {
+      await service.reportOutcome({
+        egressId,
+        source: "ext_passive",
+        action: typeof riskSignal.action === "string" && riskSignal.action !== "" ? riskSignal.action : "list",
+        outcome: "risk_hit",
+        riskCode: riskSignal.code,
+      });
+    }
+    let ingested = 0;
+    if (Array.isArray(source.items)) {
+      const result = await service.recordPassiveSnapshots({
+        items: source.items,
+        source: "ext_passive",
+        egressId,
+      });
+      ingested = result?.ingested ?? 0;
+    }
+    sendJson(res, 200, { ok: true, ingested });
+  }
+
   async function route(req, res) {
     const url = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${port}`);
     const pathname = url.pathname;
     const method = req.method ?? "GET";
 
     if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
-      verifyLoopbackOrigin(req);
+      verifyLoopbackOrigin(req, { allowExtensionOrigin: pathname === "/api/v1/ingest/passive" });
     }
 
     if (pathname === "/api/v1/health") {
@@ -665,6 +812,70 @@ export function createHubServer({
         return handlePrepareDraft(req, res, draftId);
       }
       return handlePublishDraft(req, res, draftId);
+    }
+
+    if (pathname === "/api/v1/guard/overview") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardOverview(res);
+    }
+
+    if (pathname === "/api/v1/guard/permit") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardPermit(res, url);
+    }
+
+    if (pathname === "/api/v1/guard/host/probe") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardHostProbe(req, res);
+    }
+
+    if (pathname === "/api/v1/guard/egress/probe") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardEgressProbe(req, res);
+    }
+
+    if (pathname === "/api/v1/guard/report") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardReport(req, res);
+    }
+
+    if (pathname === "/api/v1/guard/kill-switch") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardKillSwitch(req, res);
+    }
+
+    const guardAckReset = /^\/api\/v1\/guard\/egress\/([^/]+)\/ack-reset$/.exec(pathname);
+    if (guardAckReset !== null) {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      let egressId;
+      try {
+        egressId = decodeURIComponent(guardAckReset[1]);
+      } catch (error) {
+        void error;
+        throw httpError(400, "egress id is not valid URI encoding");
+      }
+      return handleGuardAckReset(req, res, egressId);
+    }
+
+    if (pathname === "/api/v1/ingest/passive") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleIngestPassive(req, res);
     }
 
     if (!pathname.startsWith("/api/") && (method === "GET" || method === "HEAD")) {

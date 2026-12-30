@@ -56,8 +56,25 @@
     return "";
   }
 
-  function normalizeItem(raw) {
+  function isLikelyItem(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return false;
+    }
+    if (raw.itemId !== undefined || raw.item_id !== undefined) {
+      return true;
+    }
+    if (raw.id !== undefined) {
+      var hasTitle =
+        raw.title !== undefined || raw.itemTitle !== undefined || raw.titleText !== undefined;
+      var hasPrice =
+        raw.price !== undefined || raw.priceText !== undefined || raw.soldPrice !== undefined;
+      return hasTitle || hasPrice;
+    }
+    return false;
+  }
+
+  function normalizeItem(raw) {
+    if (!isLikelyItem(raw)) {
       return null;
     }
     var rawId = raw.itemId !== undefined ? raw.itemId : raw.item_id !== undefined ? raw.item_id : raw.id;
@@ -98,16 +115,15 @@
         for (var i = 0; i < node.length; i += 1) {
           var element = node[i];
           if (element && typeof element === "object") {
-            var normalized = normalizeItem(element);
-            if (normalized && !seen[normalized.item_id]) {
-              seen[normalized.item_id] = true;
-              found.push(normalized);
-            } else {
-              queue.push(element);
-            }
+            queue.push(element);
           }
         }
         continue;
+      }
+      var normalized = normalizeItem(node);
+      if (normalized && !seen[normalized.item_id]) {
+        seen[normalized.item_id] = true;
+        found.push(normalized);
       }
       var keys = Object.keys(node);
       for (var k = 0; k < keys.length; k += 1) {
@@ -118,6 +134,10 @@
       }
     }
     return found;
+  }
+
+  function inferAction(url) {
+    return typeof url === "string" && /detail/i.test(url) ? "detail" : "list";
   }
 
   function detectRiskCode(data) {
@@ -152,7 +172,7 @@
       if (code) {
         riskSignal = {
           code: code,
-          action: "list",
+          action: inferAction(url),
           url: url.slice(0, 120)
         };
       } else {
@@ -185,7 +205,14 @@
   var originalFetch = window.fetch;
   if (typeof originalFetch === "function") {
     window.fetch = function (input, init) {
-      var url = typeof input === "string" ? input : input && typeof input.url === "string" ? input.url : "";
+      var url =
+        typeof input === "string"
+          ? input
+          : input && typeof input.url === "string"
+            ? input.url
+            : input && typeof input.href === "string"
+              ? input.href
+              : "";
       var promise = originalFetch.apply(this, arguments);
       if (!matchesTarget(url)) {
         return promise;
