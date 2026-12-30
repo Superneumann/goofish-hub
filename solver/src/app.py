@@ -24,9 +24,11 @@ import inspect
 import json
 import logging
 import threading
+from functools import partial
+from socketserver import ThreadingMixIn
 from typing import Any, Iterable, Mapping, MutableMapping, cast
 from urllib.parse import urlsplit
-from wsgiref.simple_server import WSGIServer, make_server
+from wsgiref.simple_server import WSGIServer, make_server as _wsgi_make_server
 
 from auth import SECRET_HEADER, verify_secret
 from config import LOOPBACK_HOST, SolverConfig
@@ -260,13 +262,25 @@ class SolverApp:
             length = int(environ.get("CONTENT_LENGTH") or 0)
         except (TypeError, ValueError):
             length = 0
-        length = max(0, min(length, _MAX_BODY_BYTES))
+        if length > _MAX_BODY_BYTES:
+            return self._respond(
+                start_response, 413, {"ok": False, "error": "payload_too_large"}
+            )
+        length = max(0, length)
         stream = environ.get("wsgi.input")
         body = b""
         if length and stream is not None:
             body = stream.read(length)
 
         status, payload = self.handle_request(method, path, headers, body)
+        return self._respond(start_response, status, payload)
+
+    @staticmethod
+    def _respond(
+        start_response: Any,
+        status: int,
+        payload: Mapping[str, Any],
+    ) -> list[bytes]:
         data = _json_bytes(payload)
         reason = _STATUS_REASONS.get(status, "Unknown")
         start_response(
@@ -299,9 +313,17 @@ _STATUS_REASONS = {
     401: "Unauthorized",
     404: "Not Found",
     405: "Method Not Allowed",
+    413: "Payload Too Large",
     422: "Unprocessable Entity",
     500: "Internal Server Error",
 }
+
+
+class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
+make_server = partial(_wsgi_make_server, server_class=_ThreadingWSGIServer)
 
 
 def create_app(config: SolverConfig, engine: SliderSolverEngine) -> SolverApp:

@@ -19,7 +19,12 @@ Coverage targets:
 from __future__ import annotations
 
 import asyncio
+import http.client
+import io
+import json
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,7 +44,12 @@ from config import (  # noqa: E402
     SolverConfigError,
     load_solver_config,
 )
-from engine import SliderSolverEngine, SolveRequest, SolveResult  # noqa: E402
+from engine import (  # noqa: E402
+    DEFAULT_BROWSER_TIMEOUT,
+    SliderSolverEngine,
+    SolveRequest,
+    SolveResult,
+)
 
 
 URL = "https://example.com/punish?token=redacted"
@@ -376,6 +386,105 @@ class EngineManualFallbackTests(EngineTestBase):
         self.assertIn(ACCOUNT, messages[0])
 
 
+class EngineBoundaryTests(EngineTestBase):
+    def test_non_finite_timeout_falls_back_to_default(self) -> None:
+        engine = self.build_engine()
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                self.assertEqual(
+                    engine._resolve_timeout(bad), DEFAULT_BROWSER_TIMEOUT
+                )
+
+    def test_auto_and_manual_share_single_timeout_budget(self) -> None:
+        clock = FakeClock(start=1000.0, step=0.0)
+
+        class ConsumingAutoDriver:
+            def solve(
+                self, url: str, account_id: str, show_browser: bool = False
+            ) -> None:
+                clock.advance(3.0)
+                return None
+
+        class ConsumingManualDriver:
+            def __init__(self) -> None:
+                self.opened: list[tuple[str, str]] = []
+                self.closed: list[str] = []
+                self.poll_calls = 0
+
+            def open(self, url: str, account_id: str) -> None:
+                self.opened.append((url, account_id))
+
+            def poll(self, account_id: str) -> None:
+                self.poll_calls += 1
+                clock.advance(3.0)
+                return None
+
+            def close(self, account_id: str) -> None:
+                self.closed.append(account_id)
+
+        manual = ConsumingManualDriver()
+        engine = SliderSolverEngine(
+            make_config(),
+            playwright_driver=ConsumingAutoDriver(),
+            manual_driver=manual,
+            clock=clock,
+        )
+        result = run(
+            engine.solve(
+                SolveRequest(
+                    url=URL,
+                    account_id=ACCOUNT,
+                    browser_timeout=5.0,
+                    mode="manual_fallback",
+                )
+            )
+        )
+        self.assertEqual((result.status, result.message), ("timeout", "manual_timeout"))
+        self.assertEqual(manual.poll_calls, 1)
+        self.assertEqual(manual.closed, [ACCOUNT])
+
+    def test_aclose_skips_locked_account_state(self) -> None:
+        engine = self.build_engine()
+        state = engine._state_for(ACCOUNT)
+        state.lock.acquire()
+        try:
+            run(engine.aclose())
+            self.assertIn(ACCOUNT, engine._states)
+        finally:
+            state.lock.release()
+        run(engine.aclose())
+        self.assertNotIn(ACCOUNT, engine._states)
+
+    def test_manual_open_exception_still_closes_driver(self) -> None:
+        class FailingOpenManualDriver:
+            def __init__(self) -> None:
+                self.opened: list[tuple[str, str]] = []
+                self.closed: list[str] = []
+
+            def open(self, url: str, account_id: str) -> None:
+                self.opened.append((url, account_id))
+                raise RuntimeError("cannot open browser")
+
+            def poll(self, account_id: str) -> None:
+                return None
+
+            def close(self, account_id: str) -> None:
+                self.closed.append(account_id)
+
+        manual = FailingOpenManualDriver()
+        engine = self.build_engine(
+            manual_driver=manual, clock=FakeClock(step=0.0)
+        )
+        result = run(
+            engine.solve(
+                SolveRequest(url=URL, account_id=ACCOUNT, mode="manual_fallback")
+            )
+        )
+        self.assertEqual((result.status, result.message), ("failed", "manual_failed"))
+        self.assertEqual(manual.opened, [(URL, ACCOUNT)])
+        self.assertEqual(manual.closed, [ACCOUNT])
+
+
 class FakeEngine:
     """Engine stand-in for driving ``SolverApp.handle_request``."""
 
@@ -558,6 +667,92 @@ class AppHttpTests(unittest.TestCase):
         self.assertEqual(captured["status"], "200 OK")
         self.assertIn(b'"service"', body)
 
+    def test_wsgi_rejects_oversized_body_with_413(self) -> None:
+        app, engine = build_app()
+        oversized = app_module._MAX_BODY_BYTES + 1
+        environ = {
+            "REQUEST_METHOD": "POST",
+            "PATH_INFO": app_module.SOLVE_PATH,
+            "CONTENT_LENGTH": str(oversized),
+            "wsgi.input": io.BytesIO(b"x" * oversized),
+        }
+        captured: dict[str, object] = {}
+
+        def start_response(status: str, headers: list[tuple[str, str]]) -> None:
+            captured["status"] = status
+
+        body = b"".join(app(environ, start_response))
+        self.assertEqual(captured["status"], "413 Payload Too Large")
+        self.assertEqual(
+            json.loads(body), {"ok": False, "error": "payload_too_large"}
+        )
+        self.assertEqual(engine.requests, [])
+
+    def test_health_stays_responsive_while_solve_blocks(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+
+        class BlockingEngine:
+            def solve(self, req: SolveRequest) -> SolveResult:
+                started.set()
+                release.wait(timeout=5.0)
+                return SolveResult(
+                    success=True,
+                    status="solved",
+                    cookies_patch={"cna": "ok"},
+                    message="solved",
+                )
+
+        app, _ = build_app(engine=BlockingEngine())  # type: ignore[arg-type]
+        server = app_module.make_server(LOOPBACK_HOST, 0, app)
+        self.assertIsInstance(server, app_module._ThreadingWSGIServer)
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            port = server.server_port
+            solve_result: dict[str, object] = {}
+
+            def post_solve() -> None:
+                conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=5.0)
+                try:
+                    conn.request(
+                        "POST",
+                        app_module.SOLVE_PATH,
+                        body=b'{"url":"https://example.com/x","account_id":"acc-1"}',
+                        headers={SECRET_HEADER: "top-secret"},
+                    )
+                    response = conn.getresponse()
+                    solve_result["status"] = response.status
+                    response.read()
+                finally:
+                    conn.close()
+
+            solve_thread = threading.Thread(target=post_solve, daemon=True)
+            solve_thread.start()
+            self.assertTrue(started.wait(timeout=2.0))
+
+            begun = time.monotonic()
+            health_conn = http.client.HTTPConnection(LOOPBACK_HOST, port, timeout=2.0)
+            try:
+                health_conn.request("GET", app_module.HEALTH_PATH)
+                health_response = health_conn.getresponse()
+                health_body = health_response.read()
+            finally:
+                health_conn.close()
+            elapsed = time.monotonic() - begun
+            self.assertEqual(health_response.status, 200)
+            self.assertIn(b'"service"', health_body)
+            self.assertLess(elapsed, 1.0)
+
+            release.set()
+            solve_thread.join(timeout=5.0)
+            self.assertEqual(solve_result.get("status"), 200)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=5.0)
+
     def test_cross_event_loop_reuse_and_auto_timeout_release(self) -> None:
         class SlowDriver:
             def solve(self, url: str, account_id: str, show_browser: bool = False) -> dict[str, str]:
@@ -592,6 +787,41 @@ class AppHttpTests(unittest.TestCase):
         # 锁已被可靠释放，后续同账号请求不会误报 account_busy
         r_next = asyncio.run(slow_engine.solve(slow_req))
         self.assertNotEqual(r_next.message, "account_busy")
+
+    def test_manual_opener_consuming_budget_caps_poll_time(self) -> None:
+        class SlowOpenManual:
+            def __init__(self) -> None:
+                self.poll_calls = 0
+                self.closed: list[str] = []
+
+            def open(self, url: str, account_id: str) -> None:
+                time.sleep(0.18)
+
+            def poll(self, account_id: str) -> None:
+                self.poll_calls += 1
+                time.sleep(0.05)
+                return None
+
+            def close(self, account_id: str) -> None:
+                self.closed.append(account_id)
+
+        manual = SlowOpenManual()
+        engine = SliderSolverEngine(make_config(), manual_driver=manual)
+        started = time.monotonic()
+        result = asyncio.run(
+            engine.solve(
+                SolveRequest(
+                    url="https://example.com/slow-open",
+                    account_id="acc-slow-open",
+                    browser_timeout=0.30,
+                    mode="manual_fallback",
+                )
+            )
+        )
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.status, "timeout")
+        self.assertIn("acc-slow-open", manual.closed)
+        self.assertLess(elapsed, 0.50)
 
 
 if __name__ == "__main__":

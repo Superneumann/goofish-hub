@@ -27,8 +27,18 @@ function readText(value) {
 }
 
 function readNumber(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function readPositiveNumber(value) {
@@ -275,7 +285,7 @@ export function createPricingAgentService(options = {}) {
         SESSIONS_NAMESPACE,
         (current) => {
           const sessions = isPlainObject(current) ? current : {};
-          const previous = isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
+          const previous = Object.prototype.hasOwnProperty.call(sessions, sessionKey) && isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
           sessions[sessionKey] = { ...previous, ...patch, sessionKey };
           return sessions;
         },
@@ -283,7 +293,7 @@ export function createPricingAgentService(options = {}) {
       );
     }
     const sessions = await readSessions();
-    const previous = isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
+    const previous = Object.prototype.hasOwnProperty.call(sessions, sessionKey) && isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
     sessions[sessionKey] = { ...previous, ...patch, sessionKey };
     await store.writeState(SESSIONS_NAMESPACE, sessions);
     return sessions;
@@ -291,6 +301,11 @@ export function createPricingAgentService(options = {}) {
 
   function upsertItemRule(rawRule) {
     const rule = normalizeRule(rawRule, config);
+    if (rule.itemId === "__proto__" || rule.itemId === "constructor" || rule.itemId === "prototype") {
+      const error = new Error("invalid itemId");
+      error.statusCode = 400;
+      throw error;
+    }
     const write = (async () => {
       const rules = await readRules();
       rules[rule.itemId] = rule;
@@ -311,7 +326,7 @@ export function createPricingAgentService(options = {}) {
       return null;
     }
     const sessions = await readSessions();
-    const session = sessions[key];
+    const session = Object.prototype.hasOwnProperty.call(sessions, key) ? sessions[key] : undefined;
     return isPlainObject(session) ? { ...session } : null;
   }
 
@@ -353,6 +368,7 @@ export function createPricingAgentService(options = {}) {
   async function buildReply({ intent, rule, message, round, stepPrice }) {
     const maxRounds = normalizeMaxRounds(rule.maxRounds, DEFAULT_MAX_ROUNDS);
     let degraded = false;
+    let reason = null;
     let replyText = null;
 
     try {
@@ -362,12 +378,14 @@ export function createPricingAgentService(options = {}) {
         error.code = "LLM_FLOOR_VIOLATION";
         throw error;
       }
-    } catch {
+    } catch (error) {
+      const floorViolation = Boolean(error && error.code === "LLM_FLOOR_VIOLATION");
       if (pricingConfig.llmFallbackToRule === false) {
-        return { handled: false, reason: "llm_unavailable_passthrough" };
+        return { handled: false, reason: floorViolation ? "llm_floor_violation" : "llm_unavailable_passthrough" };
       }
       replyText = buildFallbackReply(intent, rule, stepPrice, round);
       degraded = true;
+      reason = floorViolation ? "llm_floor_violation_fallback_rule" : "llm_fallback_rule";
     }
 
     return {
@@ -378,7 +396,7 @@ export function createPricingAgentService(options = {}) {
       floorPrice: rule.floorPrice,
       offeredPrice: Math.round(stepPrice * 100) / 100,
       degraded,
-      reason: degraded ? "llm_fallback_rule" : "llm_reply_ok",
+      reason: degraded ? reason : "llm_reply_ok",
     };
   }
 
@@ -397,7 +415,7 @@ export function createPricingAgentService(options = {}) {
 
     const itemId = readText(payload.itemId) || readText(payload.item_id);
     const rules = await readRules();
-    const rule = itemId && isPlainObject(rules[itemId]) ? rules[itemId] : null;
+    const rule = itemId && Object.prototype.hasOwnProperty.call(rules, itemId) && isPlainObject(rules[itemId]) ? rules[itemId] : null;
     if (rule === null) {
       return { handled: false, reason: "no_item_rule" };
     }
@@ -408,9 +426,9 @@ export function createPricingAgentService(options = {}) {
 
     return runWithSessionLock(sessionKey, async () => {
       const sessions = await readSessions();
-      const current = isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
+      const current = Object.prototype.hasOwnProperty.call(sessions, sessionKey) && isPlainObject(sessions[sessionKey]) ? sessions[sessionKey] : {};
       const previousRound = readPositiveInteger(current.round) || 0;
-      const round = intent === "bargain" ? previousRound + 1 : Math.max(previousRound, 1);
+      const round = intent === "bargain" ? previousRound + 1 : previousRound;
       const { stepPrice } = computeStepPrice(rule, round);
 
       const effectiveStepPrice = intent !== "bargain" ? rule.floorPrice : stepPrice;

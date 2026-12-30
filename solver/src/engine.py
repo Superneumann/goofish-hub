@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -165,10 +166,13 @@ class SliderSolverEngine:
             state.lock.release()
 
     async def aclose(self) -> None:
-        """Best-effort release of any in-flight account locks."""
+        """Best-effort cleanup of idle account states without breaking in-flight locks."""
 
         with self._states_lock:
-            self._states.clear()
+            for account_id, state in list(self._states.items()):
+                if state.lock.locked():
+                    continue
+                del self._states[account_id]
 
     # --------------------------------------------------------------- internals
     def _state_for(self, account_id: str) -> _AccountState:
@@ -183,7 +187,7 @@ class SliderSolverEngine:
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             return DEFAULT_BROWSER_TIMEOUT
         value = float(raw)
-        if value <= 0:
+        if not math.isfinite(value) or value <= 0:
             return DEFAULT_BROWSER_TIMEOUT
         return value
 
@@ -224,22 +228,28 @@ class SliderSolverEngine:
         now = self._now()
         if self._in_cooldown(state, now):
             return _failure("cooldown")
+        deadline = now + browser_timeout
 
         breaker_open = self._breaker_open(state)
         if mode == "auto":
             if breaker_open:
                 logger.warning("auto phase breaker open for account=%s", account_id)
                 return _failure("circuit_open")
-            cookies = await self._run_auto_phase(url, account_id, browser_timeout)
+            cookies = await self._run_auto_phase(
+                url, account_id, browser_timeout, deadline=deadline
+            )
             if cookies is not None:
                 self._record_success(state)
                 return _success(cookies)
             self._record_failure(state, self._now())
             return _failure("auto_failed")
 
-        # manual_fallback: stage one when allowed, otherwise straight to stage two
+        auto_ran = False
         if not breaker_open:
-            cookies = await self._run_auto_phase(url, account_id, browser_timeout)
+            auto_ran = self._playwright is not None or self._drission is not None
+            cookies = await self._run_auto_phase(
+                url, account_id, browser_timeout, deadline=deadline
+            )
             if cookies is not None:
                 self._record_success(state)
                 return _success(cookies)
@@ -253,7 +263,13 @@ class SliderSolverEngine:
             )
 
         await self._notify_manual(account_id)
-        outcome = await self._run_manual_phase(url, account_id, browser_timeout)
+        outcome = await self._run_manual_phase(
+            url,
+            account_id,
+            browser_timeout,
+            deadline=deadline,
+            initial_remaining=(deadline - now) if not auto_ran else None,
+        )
 
         if outcome.cookies is not None:
             self._record_success(state)
@@ -275,17 +291,31 @@ class SliderSolverEngine:
         )
 
     async def _run_auto_phase(
-        self, url: str, account_id: str, browser_timeout: float = DEFAULT_BROWSER_TIMEOUT
+        self,
+        url: str,
+        account_id: str,
+        browser_timeout: float = DEFAULT_BROWSER_TIMEOUT,
+        *,
+        deadline: float | None = None,
     ) -> CookiesPatch | None:
+        if self._playwright is None and self._drission is None:
+            return None
+        if deadline is None:
+            deadline = self._now() + browser_timeout
         cookies = await self._invoke_sync_driver(
-            self._playwright, url, account_id, browser_timeout
+            self._playwright, url, account_id, browser_timeout, deadline=deadline
         )
         if cookies is not None:
             logger.info("playwright solved account=%s", account_id)
             return cookies
+        if self._drission is None:
+            return None
+        if deadline - self._now() <= 0:
+            logger.warning("auto phase budget exhausted account=%s", account_id)
+            return None
         logger.warning("playwright failed, falling back to drission account=%s", account_id)
         cookies = await self._invoke_sync_driver(
-            self._drission, url, account_id, browser_timeout
+            self._drission, url, account_id, browser_timeout, deadline=deadline
         )
         if cookies is not None:
             logger.info("drission solved account=%s", account_id)
@@ -298,18 +328,26 @@ class SliderSolverEngine:
         url: str,
         account_id: str,
         browser_timeout: float = DEFAULT_BROWSER_TIMEOUT,
+        *,
+        deadline: float | None = None,
     ) -> CookiesPatch | None:
         if driver is None:
             return None
         method = getattr(driver, "solve", None)
         if not callable(method):
             return None
+        if deadline is None:
+            deadline = self._now() + browser_timeout
+
+        remaining = deadline - self._now()
+        if remaining <= 0:
+            return None
 
         try:
             if inspect.iscoroutinefunction(method):
                 raw = await asyncio.wait_for(
                     method(url, account_id, show_browser=False),
-                    timeout=browser_timeout,
+                    timeout=remaining,
                 )
             else:
                 loop = asyncio.get_running_loop()
@@ -317,10 +355,13 @@ class SliderSolverEngine:
                     loop.run_in_executor(
                         None, lambda: method(url, account_id, show_browser=False)
                     ),
-                    timeout=browser_timeout,
+                    timeout=remaining,
                 )
                 if inspect.isawaitable(raw):
-                    raw = await asyncio.wait_for(raw, timeout=browser_timeout)
+                    remaining = deadline - self._now()
+                    if remaining <= 0:
+                        return None
+                    raw = await asyncio.wait_for(raw, timeout=remaining)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -335,39 +376,80 @@ class SliderSolverEngine:
         url: str,
         account_id: str,
         browser_timeout: float,
+        *,
+        deadline: float | None = None,
+        initial_remaining: float | None = None,
     ) -> _ManualOutcome:
         driver = self._manual
         if driver is None:  # pragma: no cover - guarded by caller
             return _ManualOutcome(None, False, True)
+        if deadline is None:
+            deadline = self._now() + browser_timeout
 
-        opened = False
+        attempted_open = False
         try:
             opener = getattr(driver, "open", None)
-            if callable(opener):
-                await self._call_blocking(opener, url, account_id)
-                opened = True
-            else:
+            if not callable(opener):
                 return _ManualOutcome(None, False, True)
 
-            deadline = self._now() + browser_timeout
+            attempted_open = True
+            remaining = (
+                initial_remaining
+                if initial_remaining is not None
+                else deadline - self._now()
+            )
+            if remaining <= 0:
+                return _ManualOutcome(None, True)
+            open_wall_start = time.monotonic()
+            try:
+                await asyncio.wait_for(
+                    self._call_blocking(opener, url, account_id),
+                    timeout=remaining,
+                )
+            except asyncio.TimeoutError:
+                return _ManualOutcome(None, True)
+            open_elapsed = max(0.0, time.monotonic() - open_wall_start)
+
             poller = getattr(driver, "poll", None)
             if not callable(poller):
                 return _ManualOutcome(None, False, True)
 
+            poll_budget = (
+                max(0.0, remaining - open_elapsed)
+                if initial_remaining is not None
+                else deadline - self._now()
+            )
+            if poll_budget <= 0:
+                return _ManualOutcome(None, True)
+
             async def _poll_loop() -> _ManualOutcome:
+                first_poll = True
                 while True:
-                    raw = await self._call_blocking(poller, account_id)
+                    if first_poll and initial_remaining is not None:
+                        step_remaining = poll_budget
+                        first_poll = False
+                    else:
+                        first_poll = False
+                        step_remaining = deadline - self._now()
+                        if step_remaining <= 0:
+                            return _ManualOutcome(None, True)
+                    try:
+                        raw = await asyncio.wait_for(
+                            self._call_blocking(poller, account_id),
+                            timeout=step_remaining,
+                        )
+                    except asyncio.TimeoutError:
+                        return _ManualOutcome(None, True)
                     cookies = _normalize_cookies(raw)
                     if cookies is not None:
                         return _ManualOutcome(cookies, False)
-                    if self._now() >= deadline:
+                    after_remaining = deadline - self._now()
+                    if after_remaining <= 0:
                         return _ManualOutcome(None, True)
-                    await asyncio.sleep(MANUAL_POLL_INTERVAL)
+                    await asyncio.sleep(min(MANUAL_POLL_INTERVAL, after_remaining))
 
             try:
-                return await asyncio.wait_for(
-                    _poll_loop(), timeout=browser_timeout + 1.0
-                )
+                return await asyncio.wait_for(_poll_loop(), timeout=poll_budget)
             except asyncio.TimeoutError:
                 return _ManualOutcome(None, True)
             except asyncio.CancelledError:
@@ -389,8 +471,13 @@ class SliderSolverEngine:
             )
             return _ManualOutcome(None, False, True)
         finally:
-            if opened:
-                await self._close_manual(account_id)
+            if attempted_open:
+                try:
+                    await self._close_manual(account_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
 
     async def _close_manual(self, account_id: str) -> None:
         driver = self._manual
@@ -400,8 +487,23 @@ class SliderSolverEngine:
         if not callable(closer):
             return
         try:
-            await self._call_blocking(closer, account_id)
+            close_task = asyncio.ensure_future(
+                self._call_blocking(closer, account_id)
+            )
+        except Exception as exc:
+            logger.warning(
+                "manual close error account=%s type=%s",
+                account_id,
+                type(exc).__name__,
+            )
+            return
+        try:
+            await asyncio.shield(close_task)
         except asyncio.CancelledError:
+            try:
+                await close_task
+            except Exception:
+                pass
             raise
         except Exception as exc:
             logger.warning(

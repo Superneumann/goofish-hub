@@ -189,3 +189,95 @@ test("HandoffService 缺少必填字段抛出 statusCode 400", async (t) => {
     },
   );
 });
+
+test("writeState 与 updateState 写入 undefined 抛出 TypeError 且保留原状态文件", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = createJsonStore(dir);
+  await store.writeState("handoff_board", { revision: 3, status: "running" });
+
+  await assert.rejects(
+    () => store.writeState("handoff_board", undefined),
+    (error) => {
+      assert.ok(error instanceof TypeError);
+      assert.equal(error.message, "state value must not be undefined");
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    () => store.updateState("handoff_board", () => undefined),
+    (error) => {
+      assert.ok(error instanceof TypeError);
+      assert.equal(error.message, "state value must not be undefined");
+      return true;
+    },
+  );
+
+  const preserved = await store.readState("handoff_board");
+  assert.deepEqual(preserved, { revision: 3, status: "running" });
+  const rawState = JSON.parse(
+    fs.readFileSync(path.join(dir, "state", "handoff_board.json"), "utf8"),
+  );
+  assert.deepEqual(rawState, { revision: 3, status: "running" });
+});
+
+test("appendEvent 对非数组历史文件抛出 STORE_STATE_CORRUPT 且不覆盖原文件", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = createJsonStore(dir);
+  const eventFile = path.join(dir, "events", "monitor.json");
+  fs.mkdirSync(path.dirname(eventFile), { recursive: true });
+  const originalRaw = JSON.stringify({ corrupted: true }, null, 2);
+  fs.writeFileSync(eventFile, originalRaw, "utf8");
+
+  await assert.rejects(
+    () => store.appendEvent("monitor", { seq: 1 }),
+    (error) => {
+      assert.equal(error.code, "STORE_STATE_CORRUPT");
+      assert.equal(error.statusCode, 500);
+      return true;
+    },
+  );
+
+  assert.equal(fs.readFileSync(eventFile, "utf8"), originalRaw);
+
+  // 对抗：listEvents 遇到非数组也必须抛 STORE_STATE_CORRUPT
+  await assert.rejects(
+    () => store.listEvents("monitor"),
+    (error) => {
+      assert.equal(error.code, "STORE_STATE_CORRUPT");
+      assert.equal(error.statusCode, 500);
+      return true;
+    },
+  );
+});
+
+test("store.mjs readJsonFile 遇到损坏 JSON 抛 STORE_JSON_CORRUPT 且 readHandoffs 非数组抛 STORE_STATE_CORRUPT", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  const handoffsFile = path.join(dir, "handoffs.json");
+  fs.writeFileSync(handoffsFile, "{invalid json", "utf8");
+
+  await assert.rejects(
+    () => store.readHandoffs(),
+    (error) => {
+      assert.equal(error.code, "STORE_JSON_CORRUPT");
+      assert.equal(error.statusCode, 500);
+      return true;
+    },
+  );
+
+  fs.writeFileSync(handoffsFile, JSON.stringify({ not: "array" }), "utf8");
+  await assert.rejects(
+    () => store.readHandoffs(),
+    (error) => {
+      assert.equal(error.code, "STORE_STATE_CORRUPT");
+      assert.equal(error.statusCode, 500);
+      return true;
+    },
+  );
+});

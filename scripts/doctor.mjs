@@ -75,8 +75,21 @@ function checkGitignoreProtectsEnv(rootDir) {
   const gitignorePath = path.resolve(rootDir, ".gitignore");
   try {
     const raw = fs.readFileSync(gitignorePath, "utf8");
-    const lines = raw.split(/\r?\n/).map((line) => line.trim());
-    return lines.includes(".env");
+    const ignorePatterns = new Set([".env", "/.env", ".env.*", "*.env"]);
+    const unignorePatterns = new Set(["!.env", "!/.env"]);
+    let ignored = false;
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line === "" || line.startsWith("#")) {
+        continue;
+      }
+      if (ignorePatterns.has(line)) {
+        ignored = true;
+      } else if (unignorePatterns.has(line)) {
+        ignored = false;
+      }
+    }
+    return ignored;
   } catch {
     return false;
   }

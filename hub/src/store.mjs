@@ -60,6 +60,7 @@ async function readJsonFile(filePath, fallback) {
     return JSON.parse(raw);
   } catch (error) {
     const wrapped = new Error(`invalid JSON in ${filePath}`);
+    wrapped.code = "STORE_JSON_CORRUPT";
     wrapped.statusCode = 500;
     wrapped.cause = error;
     throw wrapped;
@@ -148,6 +149,9 @@ export function createJsonStore(dataDir) {
 
   async function writeState(namespace, value) {
     assertStateNamespace(namespace);
+    if (value === undefined) {
+      throw new TypeError("state value must not be undefined");
+    }
     const filePath = stateFile(namespace);
     return stateEnqueue(namespace)(async () => {
       await writeJsonAtomic(filePath, value);
@@ -164,6 +168,9 @@ export function createJsonStore(dataDir) {
     return stateEnqueue(namespace)(async () => {
       const current = await readStateJson(filePath, fallbackValue);
       const next = await updater(current);
+      if (next === undefined) {
+        throw new TypeError("state value must not be undefined");
+      }
       await writeJsonAtomic(filePath, next);
       return next;
     });
@@ -179,7 +186,14 @@ export function createJsonStore(dataDir) {
     return enqueue(async () => {
       const filePath = eventsFile(channel);
       const existing = await readJsonFile(filePath, []);
-      const items = Array.isArray(existing) ? existing : [];
+      if (!Array.isArray(existing)) {
+        const wrapped = new Error(`events file for ${channel} must contain an array`);
+        wrapped.code = "STORE_STATE_CORRUPT";
+        wrapped.statusCode = 500;
+        wrapped.path = filePath;
+        throw wrapped;
+      }
+      const items = existing;
       items.push(event);
       const trimmed = items.length > limit ? items.slice(items.length - limit) : items;
       await writeJsonAtomic(filePath, trimmed);
@@ -190,15 +204,26 @@ export function createJsonStore(dataDir) {
   async function listEvents(channel, limit = DEFAULT_LIST_LIMIT) {
     assertChannel(channel);
     const take = normalizeLimit(limit, DEFAULT_LIST_LIMIT);
-    const existing = await readJsonFile(eventsFile(channel), []);
-    const items = Array.isArray(existing) ? existing : [];
-    return items.slice(Math.max(items.length - take, 0)).reverse();
+    const filePath = eventsFile(channel);
+    const existing = await readJsonFile(filePath, []);
+    if (!Array.isArray(existing)) {
+      const wrapped = new Error(`events file for ${channel} must contain an array`);
+      wrapped.code = "STORE_STATE_CORRUPT";
+      wrapped.statusCode = 500;
+      wrapped.path = filePath;
+      throw wrapped;
+    }
+    return existing.slice(Math.max(existing.length - take, 0)).reverse();
   }
 
   async function readHandoffs() {
     const existing = await readJsonFile(handoffsFile, []);
     if (!Array.isArray(existing)) {
-      throw new TypeError("handoffs.json must contain an array");
+      const wrapped = new Error("handoffs.json must contain an array");
+      wrapped.code = "STORE_STATE_CORRUPT";
+      wrapped.statusCode = 500;
+      wrapped.path = handoffsFile;
+      throw wrapped;
     }
     return existing;
   }

@@ -603,3 +603,164 @@ test("P2 与回归缺口：kill-switch、list/day 配额、null 数值、非法 
   assert.equal(afterE2e.guard.egress_ledger["eg-e2e"].health_status, "COOLDOWN");
   assert.equal(afterE2e.guard.egress_ledger["eg-e2e"].counters.window_1h.detail_reads, 1);
 });
+
+test("对抗边界：IPv4-mapped IPv6 与前导零 IPv4 归一化后触发重合拦截", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+
+    const mapped = await service.updateEgressProbe({
+      egressId: "eg-mapped",
+      ok: true,
+      publicIp: "::ffff:203.0.113.10",
+    });
+    assert.equal(mapped.public_ip_masked, "203.0.*.*");
+    assert.equal(mapped.isolation_ok, false);
+    assert.equal(mapped.health_status, "FAIL_CLOSED");
+
+    const leadingZero = await service.updateEgressProbe({
+      egressId: "eg-leading-zero",
+      ok: true,
+      publicIp: "203.000.113.010",
+    });
+    assert.equal(leadingZero.public_ip_masked, "203.0.*.*");
+    assert.equal(leadingZero.isolation_ok, false);
+    assert.equal(leadingZero.health_status, "FAIL_CLOSED");
+
+    const overview = await service.getOverview();
+    assert.ok(overview.recent_events.some((ev) => ev.type === "IP_ISOLATION_VIOLATION"));
+    assert.equal(
+      (await service.checkPermit({ egressId: "eg-mapped" })).reason,
+      "EGRESS_FAIL_CLOSED_OR_UNISOLATED",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("对抗边界：COOLDOWN 与 OPEN_MANUAL 状态下探针成功不得洗白锁定", async () => {
+  const dir = createTempDir();
+  try {
+    let now = Date.UTC(2026, 11, 30, 12, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await probeHealthy(service, "eg-cool", "203.0.113.10", "198.51.100.20");
+
+    const risk = await service.reportOutcome({
+      egressId: "eg-cool",
+      outcome: "risk_hit",
+      riskCode: "RGV587",
+    });
+    assert.equal(risk.health_status, "COOLDOWN");
+
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: false });
+    const afterHostFail = await service.getOverview();
+    assert.equal(afterHostFail.egress_ledger["eg-cool"].health_status, "COOLDOWN");
+
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+    const reprobed = await service.updateEgressProbe({
+      egressId: "eg-cool",
+      ok: true,
+      publicIp: "198.51.100.20",
+    });
+    assert.equal(reprobed.health_status, "COOLDOWN");
+    assert.equal(reprobed.isolation_ok, true);
+    assert.equal(
+      (await service.checkPermit({ egressId: "eg-cool" })).reason,
+      "COOLDOWN_ACTIVE",
+    );
+
+    await probeHealthy(service, "eg-manual", "203.0.113.10", "198.51.100.21");
+    for (let i = 0; i < 4; i += 1) {
+      await service.reportOutcome({
+        egressId: "eg-manual",
+        outcome: "risk_hit",
+        riskCode: "RGV587",
+      });
+    }
+    const manualBefore = await service.getOverview();
+    assert.equal(manualBefore.egress_ledger["eg-manual"].health_status, "OPEN_MANUAL");
+
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+    const manualAfter = await service.updateEgressProbe({
+      egressId: "eg-manual",
+      ok: true,
+      publicIp: "198.51.100.21",
+    });
+    assert.equal(manualAfter.health_status, "OPEN_MANUAL");
+    assert.equal(manualAfter.requires_manual_ack, true);
+    assert.equal(
+      (await service.checkPermit({ egressId: "eg-manual" })).reason,
+      "OPEN_MANUAL_ACK_REQUIRED",
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("对抗边界：checkPermit 非法 egressId 抛 400", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    for (const badId of ["", "../bad", "eg space", undefined]) {
+      await assert.rejects(
+        () => service.checkPermit({ egressId: badId }),
+        (error) => error && error.statusCode === 400,
+      );
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("对抗边界 HTTP：kill-switch 缺 enabled 返回 400 不解禁，permit 跨站 Origin 返回 403", async (t) => {
+  const server = await startGuardServer(t, { ingestToken: "ingest-secret" });
+  const authHeaders = {
+    "content-type": "application/json",
+    authorization: AGENT_TOKEN,
+  };
+
+  const enable = await fetch(`${server.baseUrl}/api/v1/guard/kill-switch`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ enabled: true, reason: "emergency" }),
+  });
+  assert.equal(enable.status, 200);
+  assert.equal((await enable.json()).global_guard.kill_switch, true);
+
+  const missingEnabled = await fetch(`${server.baseUrl}/api/v1/guard/kill-switch`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({}),
+  });
+  assert.equal(missingEnabled.status, 400);
+  assert.equal((await missingEnabled.json()).error, "enabled_boolean_required");
+
+  const nonBoolean = await fetch(`${server.baseUrl}/api/v1/guard/kill-switch`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ enabled: "true" }),
+  });
+  assert.equal(nonBoolean.status, 400);
+
+  const overview = await (
+    await fetch(`${server.baseUrl}/api/v1/guard/overview`)
+  ).json();
+  assert.equal(overview.guard.global_guard.kill_switch, true);
+
+  const evilPermit = await fetch(
+    `${server.baseUrl}/api/v1/guard/permit?egress_id=eg-1&action=detail`,
+    { headers: { origin: "https://evil.example" } },
+  );
+  assert.equal(evilPermit.status, 403);
+  assert.equal((await evilPermit.json()).error, "forbidden_origin");
+
+  const localPermit = await fetch(
+    `${server.baseUrl}/api/v1/guard/permit?egress_id=eg-1&action=detail`,
+    { headers: { origin: "http://127.0.0.1" } },
+  );
+  assert.equal(localPermit.status, 429);
+  const localBody = await localPermit.json();
+  assert.equal(localBody.ok, false);
+  assert.equal(localBody.reason, "GLOBAL_KILL_SWITCH");
+});

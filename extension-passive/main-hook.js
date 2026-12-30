@@ -9,7 +9,7 @@
   var CHANNEL = "__XY_PASSIVE_INGEST_V1__";
   var MTOP_PATTERN = /h5api\.m\.goofish\.com\/h5\/mtop\./;
   var JSONP_PATTERN = /^mtopjsonp\d*\((.*)\);?$/s;
-  var RISK_PATTERN = /(RGV587|FAIL_SYS_USER_VALIDATE|x5sec)/;
+  var RISK_PATTERN = /(RGV587|FAIL_SYS_USER_VALIDATE|x5sec)/i;
   var MAX_ITEMS = 200;
 
   function matchesTarget(url) {
@@ -81,6 +81,9 @@
     if (typeof rawId !== "string" && typeof rawId !== "number") {
       return null;
     }
+    if (typeof rawId === "number" && !isFinite(rawId)) {
+      return null;
+    }
     var itemId = String(rawId).trim();
     if (itemId === "" || itemId.length > 64) {
       return null;
@@ -102,7 +105,7 @@
 
   function collectItems(root) {
     var found = [];
-    var seen = {};
+    var seen = Object.create(null);
     var queue = [root];
     var visited = 0;
     while (queue.length > 0 && visited < 2000 && found.length < MAX_ITEMS) {
@@ -259,9 +262,17 @@
   xhrProto.send = function () {
     var xhr = this;
     var url = xhr.__xyPassiveUrl || "";
+    if (xhr.__xyPassiveLoadHandler) {
+      try {
+        xhr.removeEventListener("load", xhr.__xyPassiveLoadHandler);
+      } catch (error) {
+        // ignore listener cleanup failures
+      }
+      xhr.__xyPassiveLoadHandler = null;
+    }
     if (matchesTarget(url)) {
       try {
-        xhr.addEventListener("load", function () {
+        var handler = function () {
           try {
             var responseType = xhr.responseType;
             var text = null;
@@ -276,7 +287,9 @@
           } catch (error) {
             // ignore load callback failures
           }
-        });
+        };
+        xhr.__xyPassiveLoadHandler = handler;
+        xhr.addEventListener("load", handler);
       } catch (error) {
         // ignore listener failures
       }

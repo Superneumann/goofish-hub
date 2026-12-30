@@ -729,3 +729,112 @@ test("capabilities 与 status 中性输出且不泄露本机路径与密钥", as
   const methodNotAllowed = await requestJson(buildPath(hub.baseUrl, "/api/v1/captcha/solve"));
   assert.equal(methodNotAllowed.status, 405);
 });
+
+test("listing-draft-service publishing 租约超时后解锁并抛 PUBLISH_STALE_TIMEOUT", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  const clockMs = 1_700_000_000_000;
+  const publishCalls = [];
+  const service = createListingDraftService({
+    store,
+    listingAdapter: {
+      publishItem: async (draft) => {
+        publishCalls.push(draft.draftId);
+        return { ok: true, data: { itemId: "item-unlocked" } };
+      },
+    },
+    publishingTimeoutMs: 1000,
+    now: () => clockMs,
+  });
+
+  const draft = await service.createDraft({ title: "租约超时草稿", price: 12 });
+  const staleStartedAt = new Date(clockMs - 10_000).toISOString();
+  await store.updateState(
+    "listing_drafts",
+    (current) => {
+      const list = Array.isArray(current) ? current.slice() : [];
+      const index = list.findIndex((entry) => entry && entry.draftId === draft.draftId);
+      list[index] = {
+        ...list[index],
+        status: "publishing",
+        publishingStartedAt: staleStartedAt,
+        updatedAt: staleStartedAt,
+      };
+      return list;
+    },
+    [],
+  );
+
+  await assert.rejects(
+    service.confirmAndPublish(draft.draftId, { confirmed: true }),
+    (error) => {
+      assert.equal(error.statusCode, 409);
+      assert.equal(error.code, "PUBLISH_STALE_TIMEOUT");
+      return true;
+    },
+  );
+  assert.equal(publishCalls.length, 0);
+
+  const afterStale = await service.getDraft(draft.draftId);
+  assert.equal(afterStale.status, "failed");
+  assert.equal(afterStale.lastError.code, "PUBLISH_STALE_TIMEOUT");
+
+  const retried = await service.confirmAndPublish(draft.draftId, { confirmed: true });
+  assert.equal(retried.status, "published");
+  assert.equal(retried.publishResult.itemId, "item-unlocked");
+  assert.equal(publishCalls.length, 1);
+});
+
+test("listing-draft-service 租约围栏阻止过期 publishing 任务覆盖新重试结果", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  let clockMs = 1_700_000_000_000;
+  let releaseFirst;
+  const firstStarted = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  let finishFirst;
+  const firstGate = new Promise((resolve) => {
+    finishFirst = resolve;
+  });
+  let callIndex = 0;
+
+  const service = createListingDraftService({
+    store,
+    listingAdapter: {
+      publishItem: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          releaseFirst();
+          return firstGate;
+        }
+        return { ok: true, data: { itemId: "new-retry-ok" } };
+      },
+    },
+    publishingTimeoutMs: 1000,
+    now: () => clockMs,
+  });
+
+  const draft = await service.createDraft({ title: "围栏草稿", price: 20 });
+  const firstPromise = service.confirmAndPublish(draft.draftId, { confirmed: true });
+  await firstStarted;
+
+  clockMs += 5000;
+  await assert.rejects(
+    service.confirmAndPublish(draft.draftId, { confirmed: true }),
+    (error) => error.code === "PUBLISH_STALE_TIMEOUT",
+  );
+
+  const retried = await service.confirmAndPublish(draft.draftId, { confirmed: true });
+  assert.equal(retried.status, "published");
+  assert.equal(retried.publishResult.itemId, "new-retry-ok");
+
+  finishFirst({ ok: false, code: "OLD_TASK_LATE_FAIL", message: "late" });
+  await firstPromise;
+
+  const finalDraft = await service.getDraft(draft.draftId);
+  assert.equal(finalDraft.status, "published");
+  assert.equal(finalDraft.publishResult.itemId, "new-retry-ok");
+});

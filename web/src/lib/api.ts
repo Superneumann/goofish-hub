@@ -126,6 +126,7 @@ const ERROR_TEXT_MAP: Record<string, string> = {
   not_found: "目标资源不存在",
   LIVE_PUBLISH_DISABLED: "生产发布开关默认关闭（仅允许草稿与 Dry-Run 预览）",
   CONFIRM_REQUIRED: "发布操作需要显式确认",
+  CONFIRMATION_REQUIRED: "发布操作需要显式确认",
   DRAFT_NOT_FOUND: "草稿不存在",
   HANDOFF_NOT_FOUND: "指定的交接记录不存在",
   DRAFT_TITLE_REQUIRED: "草稿标题不能为空",
@@ -134,10 +135,10 @@ const ERROR_TEXT_MAP: Record<string, string> = {
 
 export function formatHubError(error: unknown): string {
   if (error instanceof HubApiError) {
-    if (ERROR_TEXT_MAP[error.code]) {
+    if (Object.prototype.hasOwnProperty.call(ERROR_TEXT_MAP, error.code)) {
       return ERROR_TEXT_MAP[error.code];
     }
-    if (ERROR_TEXT_MAP[error.message]) {
+    if (Object.prototype.hasOwnProperty.call(ERROR_TEXT_MAP, error.message)) {
       return ERROR_TEXT_MAP[error.message];
     }
     return error.message || `请求失败（HTTP ${error.status}）`;
@@ -150,7 +151,7 @@ export function formatHubError(error: unknown): string {
 
 async function requestJson<T>(
   path: string,
-  options: { method?: string; body?: unknown; token?: string } = {},
+  options: { method?: string; body?: unknown; token?: string; timeoutMs?: number } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
     accept: "application/json",
@@ -162,19 +163,44 @@ async function requestJson<T>(
     headers.authorization = `Bearer ${options.token.trim()}`;
   }
 
-  const response = await fetch(path, {
-    method: options.method ?? "GET",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
-  const text = await response.text();
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? "GET",
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+    text = await response.text();
+  } catch (error) {
+    if (timedOut) {
+      throw new HubApiError(0, "REQUEST_TIMEOUT", "请求超时，请检查 Hub 服务状态");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+
   let data: Record<string, unknown> = {};
   if (text.trim() !== "") {
     try {
-      data = JSON.parse(text) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(text);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      } else {
+        data = { error: text.slice(0, 200) };
+      }
     } catch {
-      data = { error: text };
+      data = { error: text.slice(0, 200) };
     }
   }
 

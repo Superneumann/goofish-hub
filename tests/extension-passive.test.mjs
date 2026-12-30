@@ -72,6 +72,10 @@ function loadMainHook({ fetchImpl } = {}) {
       }
       this.listeners[type].push(listener);
     }
+    removeEventListener(type, listener) {
+      const existing = this.listeners[type] || [];
+      this.listeners[type] = existing.filter((entry) => entry !== listener);
+    }
     dispatchLoad() {
       for (const listener of this.listeners.load || []) {
         listener.call(this, { type: "load" });
@@ -422,7 +426,7 @@ test("isolated-bridge truncates oversized items to 200 and ignores empty batches
   assert.equal(sent.length, 1);
 });
 
-function loadServiceWorker({ fetchImpl, storageData = {} }) {
+function loadServiceWorker({ fetchImpl, storageData = {}, getImpl, now } = {}) {
   const store = { ...storageData };
   const storageSets = [];
   const messageListeners = [];
@@ -434,6 +438,9 @@ function loadServiceWorker({ fetchImpl, storageData = {} }) {
     storage: {
       local: {
         get(keys, callback) {
+          if (getImpl) {
+            return getImpl(keys, callback);
+          }
           callback({ ...store });
           return Promise.resolve({ ...store });
         },
@@ -471,8 +478,13 @@ function loadServiceWorker({ fetchImpl, storageData = {} }) {
       timers.push({ id, fn, delay, ran: false });
       return id;
     },
-    clearTimeout() {},
-    Date,
+    clearTimeout(id) {
+      const target = timers.find((timer) => timer.id === id);
+      if (target) {
+        target.cleared = true;
+      }
+    },
+    Date: now ? { now } : Date,
     Promise,
     JSON,
     Object,
@@ -493,7 +505,7 @@ function loadServiceWorker({ fetchImpl, storageData = {} }) {
     changeListeners,
     timers,
     runTimers() {
-      const pending = timers.filter((timer) => !timer.ran);
+      const pending = timers.filter((timer) => !timer.ran && !timer.cleared);
       for (const timer of pending) {
         timer.ran = true;
         timer.fn();
@@ -612,7 +624,7 @@ test("sw.js resumes after 403 pause is cleared by storage config refresh", async
 
   assert.equal(env.changeListeners.length, 1);
   env.changeListeners[0]({ ingestToken: { newValue: "tok-2" } }, "local");
-  assert.equal(env.timers.length, 2);
+  assert.equal(env.timers.filter((timer) => !timer.ran && !timer.cleared).length, 1);
   env.runTimers();
   await settle();
   assert.equal(calls, 2);
@@ -772,5 +784,197 @@ test("P2-3：isolated-bridge 收窄非法 action，sw.js 记录 HTTP 500 与网�
   envNet.runTimers();
   await settle();
   assert.ok(envNet.storageSets.some((entry) => entry.lastSyncStatus && entry.lastSyncStatus.status === 0 && entry.lastSyncStatus.reason === "network_error"));
+});
+
+test("sw.js 在 storage.local.get 延迟 resolve 下并发触发仅 POST 一次", async () => {
+  const requests = [];
+  const pendingGets = [];
+  const env = loadServiceWorker({
+    storageData: { ingestToken: "tok-1", clientId: "client-1", egressId: "eg-1" },
+    getImpl(keys, callback) {
+      pendingGets.push(() => callback({ ...env.store }));
+    },
+    fetchImpl: (url, init) => {
+      requests.push({ url, init });
+      return Promise.resolve({ status: 200, ok: true });
+    },
+  });
+  const listener = env.messageListeners[0];
+  listener(passiveBatch([{ item_id: "a" }]), {}, () => {});
+  env.runTimers();
+  await settle(2);
+  assert.equal(pendingGets.length, 1);
+
+  listener(passiveBatch([{ item_id: "b" }]), {}, () => {});
+  env.runTimers();
+  await settle(2);
+  assert.equal(pendingGets.length, 1);
+  assert.equal(requests.length, 0);
+
+  for (const resolveGet of pendingGets) {
+    resolveGet();
+  }
+  await settle();
+  assert.equal(requests.length, 1);
+  const body = JSON.parse(requests[0].init.body);
+  assert.deepEqual(plain(body.items.map((item) => item.item_id)), ["a", "b"]);
+});
+
+for (const [status, pauseMs] of [
+  [401, 300000],
+  [429, 60000],
+]) {
+  test(`sw.js ${status} 暂停后按 ${pauseMs}ms 定时自动恢复重试`, async () => {
+    let current = 1700000000000;
+    let calls = 0;
+    const env = loadServiceWorker({
+      storageData: { ingestToken: "tok-1" },
+      now: () => current,
+      fetchImpl: () => {
+        calls += 1;
+        return Promise.resolve({ status: calls === 1 ? status : 200, ok: calls !== 1 });
+      },
+    });
+    env.messageListeners[0](passiveBatch([{ item_id: "a" }]), {}, () => {});
+    env.runTimers();
+    await settle();
+    assert.equal(calls, 1);
+    const pauseTimer = env.timers.find((timer) => !timer.ran && timer.delay === pauseMs);
+    assert.ok(pauseTimer, `expected ${pauseMs}ms resume timer for ${status}`);
+
+    current += pauseMs + 1;
+    pauseTimer.ran = true;
+    pauseTimer.fn();
+    await settle();
+    assert.equal(calls, 2);
+  });
+}
+
+for (const mode of ["http500", "network"]) {
+  test(`sw.js ${mode} 失败分支退避重调度并重试`, async () => {
+    let current = 1700000000000;
+    let calls = 0;
+    const env = loadServiceWorker({
+      storageData: { ingestToken: "tok-1" },
+      now: () => current,
+      fetchImpl: () => {
+        calls += 1;
+        if (calls > 1) {
+          return Promise.resolve({ status: 200, ok: true });
+        }
+        if (mode === "http500") {
+          return Promise.resolve({ status: 500, ok: false });
+        }
+        return Promise.reject(new Error("offline"));
+      },
+    });
+    env.messageListeners[0](passiveBatch([{ item_id: "a" }]), {}, () => {});
+    env.runTimers();
+    await settle();
+    assert.equal(calls, 1);
+    const retryTimer = env.timers.find((timer) => !timer.ran && timer.delay === 60000);
+    assert.ok(retryTimer, `expected backoff retry timer for ${mode}`);
+
+    current += 60001;
+    retryTimer.ran = true;
+    retryTimer.fn();
+    await settle();
+    assert.equal(calls, 2);
+  });
+}
+
+test("main-hook 识别小写 rgv587 与 x5sec 风控标记", async () => {
+  for (const code of ["rgv587", "x5sec"]) {
+    const jsonp = jsonpWrap({ ret: `${code}::触达风控` });
+    const { win, emitted } = loadMainHook({
+      fetchImpl: () =>
+        Promise.resolve({
+          clone() {
+            return { text: () => Promise.resolve(jsonp) };
+          },
+        }),
+    });
+    await win.fetch(MTOP_URL);
+    await settle();
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].message.risk_signal.code, code);
+    assert.deepEqual(plain(emitted[0].message.items), []);
+  }
+});
+
+test("main-hook 复用同一 XHR 实例两次发送仅按最新 URL 上报一次", async () => {
+  const { MockXMLHttpRequest, emitted } = loadMainHook();
+  const secondUrl = "https://h5api.m.goofish.com/h5/mtop.taobao.idle.awesome.detail/1.0/";
+  const xhr = new MockXMLHttpRequest();
+  xhr.open("GET", MTOP_URL);
+  xhr.send();
+  xhr.open("GET", secondUrl);
+  xhr.send();
+  xhr.responseType = "text";
+  xhr.responseText = jsonpWrap({ ret: ["RGV587::限流"] });
+
+  assert.doesNotThrow(() => xhr.dispatchLoad());
+  await settle();
+
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].message.risk_signal.action, "detail");
+  assert.equal(emitted[0].message.risk_signal.url, secondUrl.slice(0, 120));
+});
+
+test("main-hook 保留 constructor/__proto__ 原型键 item_id 并过滤非有限数字 rawId", async () => {
+  const payloadText =
+    'mtopjsonp1({"data":{"items":[{"item_id":"constructor","title":"构造键商品"},{"item_id":"__proto__","title":"原型键商品"},{"itemId":1e400,"title":"无穷大"},{"itemId":-1e400,"title":"负无穷大"}]}});';
+  const { win, emitted } = loadMainHook({
+    fetchImpl: () =>
+      Promise.resolve({
+        clone() {
+          return { text: () => Promise.resolve(payloadText) };
+        },
+      }),
+  });
+  await win.fetch(MTOP_URL);
+  await settle();
+
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(
+    plain(emitted[0].message.items.map((item) => item.item_id)),
+    ["constructor", "__proto__"],
+  );
+});
+
+test("sw.js 飞行期间入队的 500ms 定时器被 429 暂停定时器替换并在到期后恢复", async () => {
+  let calls = 0;
+  let fakeNow = 1_000_000;
+  const env = loadServiceWorker({
+    storageData: { ingestToken: "tok-1" },
+    now: () => fakeNow,
+    fetchImpl: () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({ status: 429, ok: false });
+      }
+      return Promise.resolve({ status: 200, ok: true });
+    },
+  });
+  const listener = env.messageListeners[0];
+  listener(passiveBatch([{ item_id: "t1" }]), {}, () => {});
+  const firstTimer = env.timers[0];
+  firstTimer.ran = true;
+  firstTimer.fn();
+  // 在 fetch 尚未 settle 前再入队一条，挂上 500ms 定时器
+  listener(passiveBatch([{ item_id: "t2" }]), {}, () => {});
+  await settle();
+  assert.equal(calls, 1);
+
+  const activeTimers = env.timers.filter((t) => !t.ran && !t.cleared);
+  assert.equal(activeTimers.length, 1);
+  assert.equal(activeTimers[0].delay, 60000);
+
+  // 推进时间超过 pausedUntil 并触发恢复
+  fakeNow += 60001;
+  activeTimers[0].ran = true;
+  activeTimers[0].fn();
+  await settle();
+  assert.equal(calls, 2);
 });
 

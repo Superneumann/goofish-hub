@@ -172,19 +172,19 @@ export function createOpsEnhancer(options = {}) {
   const alertDedupMs = readNonNegativeInteger(opsConfig.alertDedupSec, DEFAULT_ALERT_DEDUP_SEC) * 1000;
   const followupMessage = readText(opsConfig.rateFollowupTemplate) || readText(opsConfig.followupMessage) || DEFAULT_FOLLOWUP_MESSAGE;
 
-  const orderLocks = new Map();
+  const accountLocks = new Map();
 
-  function runWithOrderLock(orderKey, task) {
-    const previous = orderLocks.get(orderKey) || Promise.resolve();
+  function runWithAccountLock(accountKey, task) {
+    const previous = accountLocks.get(accountKey) || Promise.resolve();
     const run = previous.then(task, task);
     const tail = run.then(
       () => undefined,
       () => undefined,
     );
-    orderLocks.set(orderKey, tail);
+    accountLocks.set(accountKey, tail);
     return run.finally(() => {
-      if (orderLocks.get(orderKey) === tail) {
-        orderLocks.delete(orderKey);
+      if (accountLocks.get(accountKey) === tail) {
+        accountLocks.delete(accountKey);
       }
     });
   }
@@ -195,22 +195,32 @@ export function createOpsEnhancer(options = {}) {
     }
   }
 
+  const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+  let ledgerFallbackQueue = Promise.resolve();
+  let alertFallbackQueue = Promise.resolve();
+
+  function runSerial(getQueue, setQueue, task) {
+    const run = getQueue().then(task, task);
+    setQueue(
+      run.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return run;
+  }
+
   async function appendAlert(record) {
     if (typeof store.appendEvent === "function") {
       await store.appendEvent(ALERTS_CHANNEL, record);
       return;
     }
-    await store.updateState(
-      ALERT_STATE_NAMESPACE,
-      (current) => {
-        const state = isPlainObject(current) ? current : {};
-        const buffer = Array.isArray(state.alertsBuffer) ? state.alertsBuffer : [];
-        buffer.push(record);
-        state.alertsBuffer = buffer.slice(-200);
-        return state;
-      },
-      {},
-    );
+    await patchAlertState((state) => {
+      const buffer = Array.isArray(state.alertsBuffer) ? state.alertsBuffer : [];
+      buffer.push(record);
+      state.alertsBuffer = buffer.slice(-200);
+    });
   }
 
   async function readLedger() {
@@ -243,10 +253,18 @@ export function createOpsEnhancer(options = {}) {
         {},
       );
     }
-    const ledger = await readLedger();
-    patchFn(ledger);
-    await store.writeState(LEDGER_NAMESPACE, ledger);
-    return ledger;
+    return runSerial(
+      () => ledgerFallbackQueue,
+      (next) => {
+        ledgerFallbackQueue = next;
+      },
+      async () => {
+        const ledger = await readLedger();
+        patchFn(ledger);
+        await store.writeState(LEDGER_NAMESPACE, ledger);
+        return ledger;
+      },
+    );
   }
 
   async function readAlertState() {
@@ -279,10 +297,18 @@ export function createOpsEnhancer(options = {}) {
         {},
       );
     }
-    const state = await readAlertState();
-    patchFn(state);
-    await store.writeState(ALERT_STATE_NAMESPACE, state);
-    return state;
+    return runSerial(
+      () => alertFallbackQueue,
+      (next) => {
+        alertFallbackQueue = next;
+      },
+      async () => {
+        const state = await readAlertState();
+        patchFn(state);
+        await store.writeState(ALERT_STATE_NAMESPACE, state);
+        return state;
+      },
+    );
   }
 
   function buildAlertRecord(type, reason, accountId, event, payload, extra) {
@@ -310,12 +336,14 @@ export function createOpsEnhancer(options = {}) {
     let shouldNotify = true;
     try {
       await patchAlertState((state) => {
-        const last = Number(state.notified[dedupKey]);
+        const last = hasOwn(state.notified, dedupKey) ? Number(state.notified[dedupKey]) : NaN;
         if (Number.isFinite(last) && nowMs - last < alertDedupMs) {
           shouldNotify = false;
           return;
         }
-        state.notified[dedupKey] = nowMs;
+        if (!FORBIDDEN_KEYS.has(dedupKey)) {
+          state.notified[dedupKey] = nowMs;
+        }
       });
     } catch {
       shouldNotify = true;
@@ -334,22 +362,25 @@ export function createOpsEnhancer(options = {}) {
     }
 
     const orderId = readField(event, payload, ["orderId", "order_id", "orderNo", "order_no"]);
-    if (!orderId) {
+    if (!orderId || FORBIDDEN_KEYS.has(orderId)) {
       return { action: "rate_followup_skipped", reason: "missing_order_id" };
     }
     const accountId =
       readField(event, payload, ["accountId", "account_id", "sellerId", "seller_id", "shopId"]) || "unknown_account";
+    if (FORBIDDEN_KEYS.has(accountId)) {
+      return { action: "rate_followup_skipped", reason: "invalid_account_id" };
+    }
     const buyerId = readField(event, payload, ["buyerId", "buyer_id", "buyerNick", "buyer_nick"]);
 
-    return runWithOrderLock(orderId, async () => {
+    return runWithAccountLock(accountId, async () => {
       const ledger = await readLedger();
-      if (isPlainObject(ledger.orders[orderId])) {
+      if (hasOwn(ledger.orders, orderId) && isPlainObject(ledger.orders[orderId])) {
         return { action: "rate_followup_skipped", reason: "already_followed_up", orderId };
       }
 
       const nowMs = clock();
       if (cooldownMs > 0) {
-        const accountEntry = ledger.accounts[accountId];
+        const accountEntry = hasOwn(ledger.accounts, accountId) ? ledger.accounts[accountId] : null;
         const lastAt = isPlainObject(accountEntry) ? Number(accountEntry.lastTriggeredAt) : NaN;
         if (Number.isFinite(lastAt) && nowMs - lastAt < cooldownMs) {
           return { action: "rate_followup_skipped", reason: "cooldown_active", orderId };
@@ -386,6 +417,22 @@ export function createOpsEnhancer(options = {}) {
         return { action: "rate_followup_skipped", reason: "ydisks_client_unavailable", orderId };
       }
 
+      const prevAccountEntry = hasOwn(ledger.accounts, accountId) && isPlainObject(ledger.accounts[accountId])
+        ? { ...ledger.accounts[accountId] }
+        : null;
+
+      await patchLedger((state) => {
+        state.orders[orderId] = {
+          orderId,
+          accountId,
+          buyerId,
+          status: "pending",
+          message: followupMessage,
+          triggeredAt: nowMs,
+        };
+        state.accounts[accountId] = { lastTriggeredAt: nowMs, orderId };
+      });
+
       let sendResult;
       try {
         sendResult = await sendFn({
@@ -397,15 +444,33 @@ export function createOpsEnhancer(options = {}) {
           api: "chat:send",
         });
       } catch {
-        await appendAudit({ ...auditBase, status: "send_failed" });
-        return { action: "rate_followup_skipped", reason: "send_failed", orderId };
+        await patchLedger((state) => {
+          if (hasOwn(state.orders, orderId) && isPlainObject(state.orders[orderId])) {
+            state.orders[orderId].status = "pending_uncertain";
+          }
+        });
+        await appendAudit({ ...auditBase, status: "pending_uncertain" });
+        return { action: "rate_followup_skipped", reason: "pending_uncertain", orderId };
       }
 
       if (isPlainObject(sendResult) && sendResult.ok === false) {
+        const code = readText(sendResult.code) || "send_rejected";
+        await patchLedger((state) => {
+          if (hasOwn(state.orders, orderId) && state.orders[orderId]?.status === "pending") {
+            delete state.orders[orderId];
+          }
+          if (hasOwn(state.accounts, accountId) && state.accounts[accountId]?.orderId === orderId) {
+            if (prevAccountEntry) {
+              state.accounts[accountId] = prevAccountEntry;
+            } else {
+              delete state.accounts[accountId];
+            }
+          }
+        });
         await appendAudit({
           ...auditBase,
           status: "send_failed",
-          code: readText(sendResult.code) || "send_rejected",
+          code,
         });
         return { action: "rate_followup_skipped", reason: "send_failed", orderId };
       }
@@ -431,7 +496,10 @@ export function createOpsEnhancer(options = {}) {
       readField(event, payload, ["accountId", "account_id", "sellerId", "seller_id", "shopId"]) || "unknown_account";
     let count = 0;
     await patchAlertState((state) => {
-      const previous = Number(state.polishFailures[accountId]);
+      if (FORBIDDEN_KEYS.has(accountId)) {
+        return;
+      }
+      const previous = hasOwn(state.polishFailures, accountId) ? Number(state.polishFailures[accountId]) : 0;
       count = (Number.isFinite(previous) ? previous : 0) + 1;
       state.polishFailures[accountId] = count;
     });

@@ -7,10 +7,6 @@ function badRequest(message) {
   return error;
 }
 
-function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim() !== "";
-}
-
 function toOptionalString(value) {
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -23,8 +19,18 @@ function toOptionalString(value) {
 }
 
 function toOptionalNumber(value) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function resolveItemId(payload) {

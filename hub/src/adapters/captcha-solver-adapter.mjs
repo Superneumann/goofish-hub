@@ -138,6 +138,7 @@ export function createCaptchaSolverAdapter(options = {}) {
 
     const browserTimeout = readTimeout(input.browserTimeout, 60);
     const mode = readText(input.mode) || "manual_fallback";
+    const effectiveTimeoutMs = Math.max(timeoutMs, Math.ceil(browserTimeout * 1000) + 5000);
 
     const body = {
       url: targetUrl,
@@ -155,12 +156,12 @@ export function createCaptchaSolverAdapter(options = {}) {
           [SECRET_HEADER]: secret,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(effectiveTimeoutMs),
       });
     } catch (error) {
       const name = error && typeof error === "object" ? error.name : "";
       if (name === "TimeoutError" || name === "AbortError") {
-        return unavailable("solver_timeout");
+        return { success: false, status: "timeout", message: "solver_timeout" };
       }
       return unavailable("solver_unreachable");
     }
@@ -169,6 +170,9 @@ export function createCaptchaSolverAdapter(options = {}) {
       return unavailable("solver_unreachable");
     }
     if (!response.ok) {
+      if (response.body && typeof response.body.cancel === "function") {
+        await response.body.cancel().catch(() => {});
+      }
       return { success: false, status: "failed", message: `solver_http_${response.status}` };
     }
 

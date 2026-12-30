@@ -309,7 +309,7 @@ test("pricing-agent LLM 越过底价红线被拦截并降级", async (t) => {
 
   assert.equal(result.handled, true);
   assert.equal(result.degraded, true);
-  assert.equal(result.reason, "llm_fallback_rule");
+  assert.equal(result.reason, "llm_floor_violation_fallback_rule");
   assert.equal(result.offeredPrice, 950);
   assert.equal(result.replyText.includes("300"), false);
   assert.equal(result.replyText.includes("950"), true);
@@ -364,6 +364,59 @@ test("pricing-agent llmFallbackToRule=false 时回退透传", async (t) => {
   });
   assert.equal(result.handled, false);
   assert.equal(result.reason, "llm_unavailable_passthrough");
+});
+
+test("pricing-agent LLM 越过底价且禁止规则回退时返回 llm_floor_violation", async (t) => {
+  const { store } = makeStore(t);
+  const agent = createPricingAgentService({
+    config: makePricingConfig({ llmFallbackToRule: false }),
+    store,
+    llmClient: makeLlm("这个我直接给您 300 元成交吧"),
+  });
+  await agent.upsertItemRule(makeRule());
+
+  const result = await agent.evaluateReply({
+    sessionId: "s-floor-passthrough",
+    buyerId: "b-floor-passthrough",
+    itemId: "item-1",
+    message: "能便宜点吗",
+  });
+  assert.equal(result.handled, false);
+  assert.equal(result.reason, "llm_floor_violation");
+  assert.equal(await agent.getSessionState("s-floor-passthrough::b-floor-passthrough"), null);
+});
+
+test("pricing-agent 先 tech 后 bargain 时首个 bargain 轮次为 1", async (t) => {
+  const { store } = makeStore(t);
+  const agent = createPricingAgentService({
+    config: makePricingConfig(),
+    store,
+    llmClient: makeLlm("好的，48 小时内安排发货"),
+  });
+  await agent.upsertItemRule(makeRule());
+
+  const tech = await agent.evaluateReply({
+    sessionId: "s-mixed-intent",
+    buyerId: "b-mixed-intent",
+    itemId: "item-1",
+    message: "怎么发货，几天能到",
+  });
+  assert.equal(tech.handled, true);
+  assert.equal(tech.intent, "tech");
+
+  const bargain = await agent.evaluateReply({
+    sessionId: "s-mixed-intent",
+    buyerId: "b-mixed-intent",
+    itemId: "item-1",
+    message: "能便宜点吗",
+  });
+  assert.equal(bargain.handled, true);
+  assert.equal(bargain.intent, "bargain");
+  assert.equal(bargain.round, 1);
+  assert.equal(bargain.offeredPrice, 950);
+
+  const session = await agent.getSessionState("s-mixed-intent::b-mixed-intent");
+  assert.equal(session.round, 1);
 });
 
 test("store 损坏 JSON 状态文件抛 STORE_STATE_CORRUPT 且不静默覆盖", async (t) => {
@@ -480,6 +533,37 @@ test("ops-enhancer 账号级冷却窗口拦截第二单", async (t) => {
   assert.equal(second.reason, "cooldown_active");
 });
 
+test("ops-enhancer 同账号不同订单并发受账号冷却锁限制", async (t) => {
+  const { store } = makeStore(t);
+  const enhancer = createOpsEnhancer({
+    config: {
+      ops: { rateFollowupEnabled: true, rateFollowupDryRun: true, rateFollowupCooldownSec: 3600 },
+    },
+    store,
+  });
+
+  const results = await Promise.all([
+    enhancer.processSellerEvent({
+      type: "order.rated",
+      payload: { orderId: "order-concurrent-a", accountId: "acc-concurrent", buyerId: "buyer-a" },
+    }),
+    enhancer.processSellerEvent({
+      type: "order.rated",
+      payload: { orderId: "order-concurrent-b", accountId: "acc-concurrent", buyerId: "buyer-b" },
+    }),
+  ]);
+
+  const dryRuns = results.filter((item) => item.action === "rate_followup_dry_run");
+  const skipped = results.filter((item) => item.action === "rate_followup_skipped");
+  assert.equal(dryRuns.length, 1);
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].reason, "cooldown_active");
+
+  const ledger = await enhancer.listFollowupLedger();
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].accountId, "acc-concurrent");
+});
+
 test("ops-enhancer 实发走注入的聊天客户端只发一次", async (t) => {
   const { store } = makeStore(t);
   const sent = [];
@@ -511,6 +595,46 @@ test("ops-enhancer 实发走注入的聊天客户端只发一次", async (t) => 
   assert.equal(replay.action, "rate_followup_skipped");
   assert.equal(replay.reason, "already_followed_up");
   assert.equal(sent.length, 1);
+});
+
+test("ops-enhancer 外发抛错保留 pending_uncertain 并防重复发送", async (t) => {
+  const { store } = makeStore(t);
+  let sends = 0;
+  const enhancer = createOpsEnhancer({
+    config: {
+      ops: { rateFollowupEnabled: true, rateFollowupDryRun: false, rateFollowupCooldownSec: 0 },
+    },
+    store,
+    ydisksClient: {
+      sendChatMessage: async () => {
+        sends += 1;
+        throw new Error("network reset");
+      },
+    },
+  });
+
+  const first = await enhancer.processSellerEvent({
+    type: "order.rated",
+    payload: { orderId: "order-uncertain", accountId: "acc-uncertain", buyerId: "buyer-u" },
+  });
+  assert.equal(first.action, "rate_followup_skipped");
+  assert.equal(first.reason, "pending_uncertain");
+
+  const ledger = await enhancer.listFollowupLedger();
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].status, "pending_uncertain");
+
+  const audit = await store.listEvents("ops_followup_audit", 10);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0].status, "pending_uncertain");
+
+  const replay = await enhancer.processSellerEvent({
+    type: "order.rated",
+    payload: { orderId: "order-uncertain", accountId: "acc-uncertain", buyerId: "buyer-u" },
+  });
+  assert.equal(replay.action, "rate_followup_skipped");
+  assert.equal(replay.reason, "already_followed_up");
+  assert.equal(sends, 1);
 });
 
 test("ops-enhancer 擦亮连续失败达阈值归集告警", async (t) => {
@@ -551,6 +675,33 @@ test("ops-enhancer 风控事件写入告警频道", async (t) => {
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].type, "risk_triggered");
   assert.equal(alerts[0].accountId, "acc-risk");
+});
+
+test("ops-enhancer 无 updateState 的 store 触发告警不抛 TypeError", async () => {
+  const state = new Map();
+  const minimalStore = {
+    readState: async (namespace, fallback) => {
+      if (!state.has(namespace)) {
+        return fallback;
+      }
+      return JSON.parse(JSON.stringify(state.get(namespace)));
+    },
+    writeState: async (namespace, value) => {
+      state.set(namespace, JSON.parse(JSON.stringify(value)));
+    },
+  };
+  const enhancer = createOpsEnhancer({ config: { ops: {} }, store: minimalStore });
+
+  const result = await enhancer.processSellerEvent({
+    type: "risk.triggered",
+    payload: { accountId: "acc-no-update", detail: "captcha storm" },
+  });
+  assert.equal(result.action, "alert_recorded");
+
+  const alerts = await enhancer.listAlerts();
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].type, "risk_triggered");
+  assert.equal(alerts[0].accountId, "acc-no-update");
 });
 
 test("seller-adapter 无 pricingAgent 时透传内置 AI", async (t) => {
@@ -727,4 +878,49 @@ test("pricing-agent 非货币单位数字不误判底价越界且透传不消耗
   });
   assert.equal(missed.handled, false);
   assert.equal(await passthroughAgent.getSessionState("s-miss::b-miss"), null);
+});
+
+test("ops-enhancer send_failed 回滚占位与冷却允许重试，且 pricing-agent 拒绝空白 stepAmount 与原型键", async (t) => {
+  const { store } = makeStore(t);
+  let calls = 0;
+  const enhancer = createOpsEnhancer({
+    config: {
+      ops: {
+        rateFollowupEnabled: true,
+        rateFollowupDryRun: false,
+        rateFollowupCooldownSec: 3600,
+      },
+    },
+    store,
+    ydisksClient: {
+      sendChat: async () => {
+        calls += 1;
+        return calls === 1 ? { ok: false, code: "TEMP_REJECT" } : { ok: true };
+      },
+    },
+    now: () => 1_700_000_000_000,
+  });
+
+  const first = await enhancer.processSellerEvent({
+    type: "order.rated",
+    orderId: "ord-retry-1",
+    accountId: "acc-retry-1",
+  });
+  assert.equal(first.reason, "send_failed");
+
+  const second = await enhancer.processSellerEvent({
+    type: "order.rated",
+    orderId: "ord-retry-1",
+    accountId: "acc-retry-1",
+  });
+  assert.equal(second.reason, "sent");
+  assert.equal(calls, 2);
+
+  const agent = createPricingAgentService({ config: makePricingConfig(), store });
+  const rule = await agent.upsertItemRule(makeRule({ itemId: "item-blank-step", stepAmount: "   " }));
+  assert.ok(rule.stepAmount > 0);
+  assert.throws(() => agent.upsertItemRule(makeRule({ itemId: "__proto__" })), (error) => {
+    assert.equal(error.statusCode, 400);
+    return true;
+  });
 });

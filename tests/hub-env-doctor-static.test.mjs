@@ -53,6 +53,48 @@ test("loadDotEnvFile 默认不覆盖已有环境变量，文件不存在时静�
   }
 });
 
+test("parseDotEnv 对抗边界：引号后行内注释剥离与反斜杠奇偶转义", () => {
+  const parsed = parseDotEnv(`
+DOUBLE_WITH_COMMENT="value" # trailing comment
+SINGLE_WITH_COMMENT='value' # trailing comment
+LITERAL_BACKSLASH_N="a\\\\nb"
+EVEN_BACKSLASH_QUOTE="a\\\\"
+ESCAPED_QUOTE="say \\"hi\\"" # comment
+`);
+
+  assert.equal(parsed.DOUBLE_WITH_COMMENT, "value");
+  assert.equal(parsed.SINGLE_WITH_COMMENT, "value");
+  assert.equal(parsed.LITERAL_BACKSLASH_N, "a\\nb");
+  assert.equal(parsed.EVEN_BACKSLASH_QUOTE, "a\\");
+  assert.equal(parsed.ESCAPED_QUOTE, 'say "hi"');
+});
+
+test("runDoctor 对抗边界：.gitignore 锚定、通配、注释与否定规则判定", async () => {
+  const cases = [
+    { name: "anchor /.env", content: "# .env rules\n/.env\n", expected: "ok" },
+    { name: "glob .env.*", content: ".env.*\n", expected: "ok" },
+    { name: "comment only", content: "# .env\n", expected: "error" },
+    { name: "negated by !.env", content: ".env\n!.env\n", expected: "error" },
+  ];
+
+  for (const testCase of cases) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xianyu-doctor-gitignore-"));
+    try {
+      await fs.writeFile(path.join(dir, ".gitignore"), testCase.content, "utf8");
+      const report = await runDoctor({
+        rootDir: dir,
+        env: {},
+        probePorts: false,
+        commandChecker: () => ({ available: true, version: "uv 0.8.0" }),
+      });
+      const check = report.checks.find((item) => item.id === "gitignore_env");
+      assert.equal(check?.status, testCase.expected, testCase.name);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("runDoctor 检测误填 goofish-cli.exe 并确保输出绝不泄露密钥明文", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "xianyu-doctor-"));
   try {

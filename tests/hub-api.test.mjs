@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createHubServer } from "../hub/src/server.mjs";
+import { createMonitorAdapter } from "../hub/src/adapters/monitor-adapter.mjs";
 
 const AGENT_TOKEN = "Bearer test-token";
 const WEBHOOK_SIGNATURE = "sig-ok";
@@ -339,4 +340,37 @@ test("handoffs 写接口鉴权、JSON content-type 与回环 Origin 对抗校验
     body: "",
   });
   assert.equal(emptyNoContentType.status, 200);
+});
+
+test("monitor-adapter 接收 null、空串与布尔价格时归一化为 null", async () => {
+  const appended = [];
+  const monitorAdapter = createMonitorAdapter({
+    store: {
+      async appendEvent(channel, event) {
+        appended.push({ channel, event });
+        return event;
+      },
+      async listEvents() {
+        return appended.map((entry) => entry.event);
+      },
+    },
+  });
+
+  for (const price of [null, "", true, false, "   "]) {
+    const normalized = await monitorAdapter.handleWebhook({
+      item_id: `item-${String(price)}`,
+      title: "空值价格测试",
+      price,
+    });
+    assert.equal(normalized.price, null);
+  }
+
+  const valid = await monitorAdapter.handleWebhook({
+    item_id: "item-valid",
+    title: "正常价格测试",
+    price: "12.5",
+  });
+  assert.equal(valid.price, 12.5);
+  assert.equal(appended.length, 6);
+  assert.ok(appended.every((entry) => entry.channel === "monitor"));
 });

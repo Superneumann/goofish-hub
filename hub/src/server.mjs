@@ -570,14 +570,15 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, guard });
   }
 
-  async function handleGuardPermit(res, url) {
+  async function handleGuardPermit(req, res, url) {
+    verifyLoopbackOrigin(req);
     const service = requireService("risk_guard", riskGuard);
     const egressId = url.searchParams.get("egress_id") ?? "";
     const actionParam = url.searchParams.get("action");
     const action = actionParam === null || actionParam.trim() === "" ? "detail" : actionParam;
     const result = await service.checkPermit({ egressId, action });
     const statusCode = result?.allowed === true ? 200 : 429;
-    sendJson(res, statusCode, { ok: statusCode === 200, ...result });
+    sendJson(res, statusCode, { ...result, ok: statusCode === 200 });
   }
 
   async function handleGuardHostProbe(req, res) {
@@ -626,7 +627,10 @@ export function createHubServer({
     requireWriteAuth(req);
     const payload = await readJsonBody(req);
     const source = payload && typeof payload === "object" ? payload : {};
-    const global_guard = await service.setKillSwitch(Boolean(source.enabled), source.reason ?? null);
+    if (typeof source.enabled !== "boolean") {
+      throw httpError(400, "enabled_boolean_required");
+    }
+    const global_guard = await service.setKillSwitch(source.enabled, source.reason ?? null);
     sendJson(res, 200, { ok: true, global_guard });
   }
 
@@ -825,7 +829,7 @@ export function createHubServer({
       if (method !== "GET") {
         return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
       }
-      return handleGuardPermit(res, url);
+      return handleGuardPermit(req, res, url);
     }
 
     if (pathname === "/api/v1/guard/host/probe") {

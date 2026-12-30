@@ -8,11 +8,15 @@ function stripInlineComment(raw) {
   let inDouble = false;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i];
+    if (inDouble && ch === "\\") {
+      i += 1;
+      continue;
+    }
     if (ch === "'" && !inDouble) {
       inSingle = !inSingle;
       continue;
     }
-    if (ch === '"' && !inSingle && raw[i - 1] !== "\\") {
+    if (ch === '"' && !inSingle) {
       inDouble = !inDouble;
       continue;
     }
@@ -23,19 +27,57 @@ function stripInlineComment(raw) {
   return raw.trim();
 }
 
+function parseQuoted(raw) {
+  const quote = raw[0];
+  const isDouble = quote === '"';
+  let result = "";
+  for (let i = 1; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (isDouble && ch === "\\") {
+      const next = raw[i + 1];
+      if (next === "\\") {
+        result += "\\";
+        i += 1;
+        continue;
+      }
+      if (next === '"') {
+        result += '"';
+        i += 1;
+        continue;
+      }
+      if (next === "n") {
+        result += "\n";
+        i += 1;
+        continue;
+      }
+      if (next === "r") {
+        result += "\r";
+        i += 1;
+        continue;
+      }
+      if (next === "t") {
+        result += "\t";
+        i += 1;
+        continue;
+      }
+      result += ch;
+      continue;
+    }
+    if (ch === quote) {
+      return { closed: true, value: result };
+    }
+    result += ch;
+  }
+  return { closed: false, value: result };
+}
+
 function unquoteValue(raw) {
   const trimmed = raw.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed
-      .slice(1, -1)
-      .replace(/\\n/g, "\n")
-      .replace(/\\r/g, "\r")
-      .replace(/\\t/g, "\t")
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, "\\");
-  }
-  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed.slice(1, -1);
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const parsed = parseQuoted(trimmed);
+    if (parsed.closed) {
+      return parsed.value;
+    }
   }
   return stripInlineComment(trimmed);
 }

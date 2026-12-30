@@ -36,9 +36,14 @@ function storageSet(value) {
   });
 }
 
-function scheduleFlush(delay) {
+function scheduleFlush(delay, options) {
+  var replace = Boolean(options && options.replace);
   if (flushTimer !== null) {
-    return;
+    if (!replace) {
+      return;
+    }
+    clearTimeout(flushTimer);
+    flushTimer = null;
   }
   flushTimer = setTimeout(function () {
     flushTimer = null;
@@ -82,26 +87,25 @@ async function flushOnce() {
   if (queueItems.length === 0 && !queueRisk) {
     return;
   }
-  var stored = await storageGet(["ingestToken", "clientId", "egressId"]);
-  var token = typeof stored.ingestToken === "string" ? stored.ingestToken.trim() : "";
-  if (token === "") {
-    return;
-  }
-  var items = queueItems.slice(0, MAX_BATCH);
-  var riskSignal = queueRisk;
-  var body = {
-    egress_id: typeof stored.egressId === "string" && stored.egressId !== "" ? stored.egressId : "egress-ext-passive",
-    items: items
-  };
-  if (typeof stored.clientId === "string" && stored.clientId !== "") {
-    body.client_id = stored.clientId;
-  }
-  if (riskSignal) {
-    body.risk_signal = riskSignal;
-  }
-
   flushing = true;
   try {
+    var stored = await storageGet(["ingestToken", "clientId", "egressId"]);
+    var token = typeof stored.ingestToken === "string" ? stored.ingestToken.trim() : "";
+    if (token === "") {
+      return;
+    }
+    var items = queueItems.slice(0, MAX_BATCH);
+    var riskSignal = queueRisk;
+    var body = {
+      egress_id: typeof stored.egressId === "string" && stored.egressId !== "" ? stored.egressId : "egress-ext-passive",
+      items: items
+    };
+    if (typeof stored.clientId === "string" && stored.clientId !== "") {
+      body.client_id = stored.clientId;
+    }
+    if (riskSignal) {
+      body.risk_signal = riskSignal;
+    }
     var response = await fetch(ENDPOINT, {
       method: "POST",
       headers: {
@@ -138,6 +142,7 @@ async function flushOnce() {
           pausedUntil: pausedUntil
         }
       });
+      scheduleFlush(pauseMs, { replace: true });
       return;
     }
     if (response.ok) {
@@ -164,6 +169,9 @@ async function flushOnce() {
         reason: "http_error"
       }
     });
+    if (queueItems.length > 0 || queueRisk) {
+      scheduleFlush(PAUSE_RATE_MS, { replace: true });
+    }
   } catch (error) {
     await storageSet({
       lastSyncStatus: {
@@ -172,6 +180,9 @@ async function flushOnce() {
         reason: "network_error"
       }
     });
+    if (queueItems.length > 0 || queueRisk) {
+      scheduleFlush(PAUSE_RATE_MS, { replace: true });
+    }
   } finally {
     flushing = false;
   }
@@ -195,7 +206,7 @@ if (chrome.storage && chrome.storage.onChanged) {
     if (changes && (changes.ingestToken || changes.clientId || changes.egressId)) {
       pausedUntil = 0;
       if (queueItems.length > 0 || queueRisk) {
-        scheduleFlush(THROTTLE_MS);
+        scheduleFlush(THROTTLE_MS, { replace: true });
       }
     }
   });

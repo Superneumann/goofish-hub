@@ -23,6 +23,28 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim() !== "";
 }
 
+function parseIpv4(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const parts = raw.split(".");
+  if (parts.length !== 4) {
+    return null;
+  }
+  const octets = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) {
+      return null;
+    }
+    const value = Number(part);
+    if (!Number.isInteger(value) || value < 0 || value > 255) {
+      return null;
+    }
+    octets.push(value);
+  }
+  return octets;
+}
+
 function expandIpv6(raw) {
   if (typeof raw !== "string") {
     return null;
@@ -31,7 +53,20 @@ function expandIpv6(raw) {
   if (!value.includes(":")) {
     return null;
   }
-  const zoneStripped = value.split("%")[0];
+  let zoneStripped = value.split("%")[0];
+  if (zoneStripped.includes(".")) {
+    const lastColon = zoneStripped.lastIndexOf(":");
+    if (lastColon === -1) {
+      return null;
+    }
+    const tail = parseIpv4(zoneStripped.slice(lastColon + 1));
+    if (!tail) {
+      return null;
+    }
+    const high = ((tail[0] << 8) | tail[1]).toString(16);
+    const low = ((tail[2] << 8) | tail[3]).toString(16);
+    zoneStripped = `${zoneStripped.slice(0, lastColon + 1)}${high}:${low}`;
+  }
   const halves = zoneStripped.split("::");
   if (halves.length > 2) {
     return null;
@@ -77,9 +112,21 @@ function normalizeIp(ip) {
   }
   if (trimmed.includes(":")) {
     const expanded = expandIpv6(trimmed);
-    return expanded ? expanded.join(":") : trimmed;
+    if (!expanded) {
+      return trimmed;
+    }
+    if (
+      expanded.slice(0, 5).every((group) => group === "0") &&
+      expanded[5] === "ffff"
+    ) {
+      const high = parseInt(expanded[6], 16);
+      const low = parseInt(expanded[7], 16);
+      return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+    }
+    return expanded.join(":");
   }
-  return trimmed;
+  const octets = parseIpv4(trimmed);
+  return octets ? octets.join(".") : trimmed;
 }
 
 export function maskIp(ip) {
@@ -95,20 +142,18 @@ export function maskIp(ip) {
     if (!expanded) {
       return "unknown";
     }
+    if (
+      expanded.slice(0, 5).every((group) => group === "0") &&
+      expanded[5] === "ffff"
+    ) {
+      const high = parseInt(expanded[6], 16);
+      return `${high >> 8}.${high & 255}.*.*`;
+    }
     return `${expanded[0]}:${expanded[1]}:*:*`;
   }
-  const octets = trimmed.split(".");
-  if (octets.length !== 4) {
+  const octets = parseIpv4(trimmed);
+  if (!octets) {
     return "unknown";
-  }
-  for (const octet of octets) {
-    if (!/^\d{1,3}$/.test(octet)) {
-      return "unknown";
-    }
-    const value = Number(octet);
-    if (!Number.isInteger(value) || value < 0 || value > 255) {
-      return "unknown";
-    }
   }
   return `${octets[0]}.${octets[1]}.*.*`;
 }
@@ -122,12 +167,22 @@ function toFiniteNumber(value) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const FORBIDDEN_EGRESS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
 function toOptionalFiniteNumber(value) {
-  if (value === null || value === undefined || value === "") {
-    return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
   }
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function truncateString(value, maxLength) {
@@ -259,7 +314,10 @@ export function createRiskGuardService({
   }
 
   function ensureEgress(state, egressId) {
-    let entry = state.egress_ledger[egressId];
+    if (FORBIDDEN_EGRESS_KEYS.has(egressId)) {
+      throw httpError("invalid_egress_id", 400);
+    }
+    let entry = hasOwn(state.egress_ledger, egressId) ? state.egress_ledger[egressId] : null;
     if (!entry || typeof entry !== "object") {
       entry = createEgressEntry(egressId);
       state.egress_ledger[egressId] = entry;
@@ -430,7 +488,7 @@ export function createRiskGuardService({
 
   async function getOverview() {
     const raw = await store.readState(STATE_NAMESPACE, initialState());
-    const state = normalizeState(raw);
+    const state = structuredClone(normalizeState(raw));
     const now = nowMs();
     for (const entry of Object.values(state.egress_ledger)) {
       if (entry && typeof entry === "object") {
@@ -494,9 +552,13 @@ export function createRiskGuardService({
             continue;
           }
           if (!probeOk || !newHostHash) {
-            if (entry.isolation_ok || entry.health_status === "HEALTHY") {
-              entry.isolation_ok = false;
+            const prevIsolation = entry.isolation_ok;
+            const prevStatus = entry.health_status;
+            entry.isolation_ok = false;
+            if (entry.health_status !== "OPEN_MANUAL" && entry.health_status !== "COOLDOWN") {
               entry.health_status = "FAIL_CLOSED";
+            }
+            if (prevIsolation !== entry.isolation_ok || prevStatus !== entry.health_status) {
               entry.updated_at = new Date(now).toISOString();
               pushRecentEvent(next, now, {
                 type: "HOST_PROBE_REQUIRED",
@@ -504,14 +566,20 @@ export function createRiskGuardService({
               });
             }
           } else if (entry.public_ip_hash && entry.public_ip_hash === newHostHash) {
+            const prevIsolation = entry.isolation_ok;
+            const prevStatus = entry.health_status;
             entry.isolation_ok = false;
-            entry.health_status = "FAIL_CLOSED";
-            entry.updated_at = new Date(now).toISOString();
-            pushRecentEvent(next, now, {
-              type: "IP_ISOLATION_VIOLATION",
-              egress_id: id,
-              public_ip_masked: entry.public_ip_masked,
-            });
+            if (entry.health_status !== "OPEN_MANUAL" && entry.health_status !== "COOLDOWN") {
+              entry.health_status = "FAIL_CLOSED";
+            }
+            if (prevIsolation !== entry.isolation_ok || prevStatus !== entry.health_status) {
+              entry.updated_at = new Date(now).toISOString();
+              pushRecentEvent(next, now, {
+                type: "IP_ISOLATION_VIOLATION",
+                egress_id: id,
+                public_ip_masked: entry.public_ip_masked,
+              });
+            }
           }
         }
 
@@ -545,19 +613,23 @@ export function createRiskGuardService({
         entry.meta = meta && typeof meta === "object" && !Array.isArray(meta) ? { ...meta } : {};
         entry.updated_at = new Date(now).toISOString();
 
+        const markFailClosed = () => {
+          entry.isolation_ok = false;
+          if (entry.health_status !== "OPEN_MANUAL" && entry.health_status !== "COOLDOWN") {
+            entry.health_status = "FAIL_CLOSED";
+          }
+        };
+
         if (!probeOk) {
-          entry.isolation_ok = false;
-          entry.health_status = "FAIL_CLOSED";
+          markFailClosed();
         } else if (requiresIsolation && (!hostProbeOk || !hostHash)) {
-          entry.isolation_ok = false;
-          entry.health_status = "FAIL_CLOSED";
+          markFailClosed();
           pushRecentEvent(next, now, {
             type: "HOST_PROBE_REQUIRED",
             egress_id: egressId,
           });
         } else if (overlapsHost && requiresIsolation) {
-          entry.isolation_ok = false;
-          entry.health_status = "FAIL_CLOSED";
+          markFailClosed();
           pushRecentEvent(next, now, {
             type: "IP_ISOLATION_VIOLATION",
             egress_id: egressId,
@@ -565,9 +637,12 @@ export function createRiskGuardService({
           });
         } else {
           entry.isolation_ok = true;
-          if (entry.health_status === "OPEN_MANUAL" || entry.health_status === "COOLDOWN") {
-            // keep cooldown / manual ack state; probing must not bypass it
-          } else {
+          const holdsState =
+            entry.health_status === "OPEN_MANUAL" ||
+            entry.health_status === "COOLDOWN" ||
+            entry.requires_manual_ack === true ||
+            (typeof entry.cooldown_until === "number" && entry.cooldown_until > now);
+          if (!holdsState) {
             entry.health_status = "HEALTHY";
           }
         }
@@ -589,9 +664,10 @@ export function createRiskGuardService({
   }
 
   async function checkPermit({ egressId, action = "detail" } = {}) {
+    requireEgressId(egressId);
     const normalizedAction = action === "list" ? "list" : "detail";
     const raw = await store.readState(STATE_NAMESPACE, initialState());
-    const state = normalizeState(raw);
+    const state = structuredClone(normalizeState(raw));
     const now = nowMs();
     for (const entry of Object.values(state.egress_ledger)) {
       if (entry && typeof entry === "object") {
@@ -602,7 +678,10 @@ export function createRiskGuardService({
     if (state.global_guard.kill_switch) {
       return { allowed: false, reason: "GLOBAL_KILL_SWITCH", retry_after_sec: 3600 };
     }
-    const entry = state.egress_ledger[egressId];
+    const entry =
+      !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(state.egress_ledger, egressId)
+        ? state.egress_ledger[egressId]
+        : null;
     if (
       !entry ||
       entry.health_status === "FAIL_CLOSED" ||

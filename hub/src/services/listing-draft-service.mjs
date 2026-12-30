@@ -1,5 +1,6 @@
 const DRAFTS_NAMESPACE = "listing_drafts";
 const DEFAULT_LIST_LIMIT = 50;
+const DEFAULT_PUBLISHING_TIMEOUT_MS = 5 * 60_000;
 const DRAFT_STATUSES = ["draft", "prepared", "publishing", "published", "failed"];
 
 let draftCounter = 0;
@@ -147,7 +148,13 @@ function findDraftIndex(list, draftId) {
   return -1;
 }
 
-export function createListingDraftService({ store, listingAdapter, handoffService } = {}) {
+export function createListingDraftService({
+  store,
+  listingAdapter,
+  handoffService,
+  publishingTimeoutMs,
+  now,
+} = {}) {
   if (
     !store ||
     typeof store.readState !== "function" ||
@@ -155,6 +162,13 @@ export function createListingDraftService({ store, listingAdapter, handoffServic
   ) {
     throw new TypeError("createListingDraftService requires a store with readState/updateState");
   }
+  const resolvedPublishingTimeoutMs =
+    typeof publishingTimeoutMs === "number" &&
+    Number.isFinite(publishingTimeoutMs) &&
+    publishingTimeoutMs >= 0
+      ? publishingTimeoutMs
+      : DEFAULT_PUBLISHING_TIMEOUT_MS;
+  const nowMs = typeof now === "function" ? now : Date.now;
 
   async function readAll() {
     const data = await store.readState(DRAFTS_NAMESPACE, []);
@@ -338,22 +352,56 @@ export function createListingDraftService({ store, listingAdapter, handoffServic
       throw httpError(500, "LISTING_ADAPTER_UNAVAILABLE", "listingAdapter is not configured");
     }
 
-    const claimedAt = Date.now();
+    const claimedAt = nowMs();
+    let staleReset = false;
     const claimed = await updateDraft(id, (draft) => {
-      if (draft.status === "publishing" || draft.status === "published") {
+      if (draft.status === "published") {
         throw httpError(
           409,
           "DRAFT_ALREADY_PROCESSING_OR_PUBLISHED",
           `draft ${id} is already ${draft.status}`,
         );
       }
+      if (draft.status === "publishing") {
+        const startedAtMs = Date.parse(draft.publishingStartedAt || "");
+        const baseMs = Number.isFinite(startedAtMs)
+          ? startedAtMs
+          : Date.parse(draft.updatedAt || "");
+        const stale =
+          Number.isFinite(baseMs) && claimedAt - baseMs > resolvedPublishingTimeoutMs;
+        if (!stale) {
+          throw httpError(
+            409,
+            "DRAFT_ALREADY_PROCESSING_OR_PUBLISHED",
+            `draft ${id} is already ${draft.status}`,
+          );
+        }
+        staleReset = true;
+        return {
+          ...draft,
+          status: "failed",
+          updatedAt: toIso(claimedAt),
+          lastError: {
+            code: "PUBLISH_STALE_TIMEOUT",
+            message: "previous publishing attempt timed out",
+          },
+        };
+      }
       return {
         ...draft,
         status: "publishing",
+        publishingStartedAt: toIso(claimedAt),
         updatedAt: toIso(claimedAt),
         lastError: null,
       };
     });
+    if (staleReset) {
+      throw httpError(
+        409,
+        "PUBLISH_STALE_TIMEOUT",
+        `draft ${id} previous publishing attempt timed out; verify remote listing state before retrying`,
+      );
+    }
 
     let outcome;
     try {
@@ -363,15 +411,21 @@ export function createListingDraftService({ store, listingAdapter, handoffServic
       outcome = { ok: false, code: "PUBLISH_FAILED", message };
     }
 
+    const leaseToken = claimed.publishingStartedAt;
     if (outcome && outcome.ok === true) {
-      return updateDraft(id, (draft) => ({
-        ...draft,
-        status: "published",
-        publishedAt: toIso(Date.now()),
-        updatedAt: toIso(Date.now()),
-        publishResult: outcome.data || null,
-        lastError: null,
-      }));
+      return updateDraft(id, (draft) => {
+        if (draft.status !== "publishing" || draft.publishingStartedAt !== leaseToken) {
+          return draft;
+        }
+        return {
+          ...draft,
+          status: "published",
+          publishedAt: toIso(nowMs()),
+          updatedAt: toIso(nowMs()),
+          publishResult: outcome.data || null,
+          lastError: null,
+        };
+      });
     }
 
     const code = outcome && typeof outcome.code === "string" ? outcome.code : "PUBLISH_FAILED";
@@ -379,12 +433,17 @@ export function createListingDraftService({ store, listingAdapter, handoffServic
       outcome && typeof outcome.message === "string" && outcome.message.trim() !== ""
         ? outcome.message
         : "publish_failed";
-    return updateDraft(id, (draft) => ({
-      ...draft,
-      status: "failed",
-      updatedAt: toIso(Date.now()),
-      lastError: { code, message },
-    }));
+    return updateDraft(id, (draft) => {
+      if (draft.status !== "publishing" || draft.publishingStartedAt !== leaseToken) {
+        return draft;
+      }
+      return {
+        ...draft,
+        status: "failed",
+        updatedAt: toIso(nowMs()),
+        lastError: { code, message },
+      };
+    });
   }
 
   return {

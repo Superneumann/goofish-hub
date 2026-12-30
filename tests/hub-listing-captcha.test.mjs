@@ -117,13 +117,13 @@ test("captcha-solver-adapter 未配置 secret 与非法入参返回确定性失�
   );
 });
 
-test("captcha-solver-adapter 未启动/超时不可达均降级为 unavailable", async () => {
+test("captcha-solver-adapter 超时返回 timeout，不可达降级为 unavailable", async () => {
   const timeoutAdapter = makeCaptchaAdapter({
     fetchImpl: makeFetchError("TimeoutError", "The operation was aborted due to timeout"),
   });
   assert.deepEqual(await timeoutAdapter.requestSolve({ url: "https://example.com/c", accountId: "acc-1" }), {
     success: false,
-    status: "unavailable",
+    status: "timeout",
     message: "solver_timeout",
   });
 
@@ -135,6 +135,39 @@ test("captcha-solver-adapter 未启动/超时不可达均降级为 unavailable",
     status: "unavailable",
     message: "solver_unreachable",
   });
+});
+
+test("captcha-solver-adapter AbortError 返回 timeout 且 browserTimeout 放大请求超时", async () => {
+  const abortAdapter = makeCaptchaAdapter({
+    fetchImpl: makeFetchError("AbortError", "The operation was aborted"),
+  });
+  assert.deepEqual(await abortAdapter.requestSolve({ url: "https://example.com/c", accountId: "acc-1" }), {
+    success: false,
+    status: "timeout",
+    message: "solver_timeout",
+  });
+
+  let signalAtRequest = null;
+  const wideAdapter = createCaptchaSolverAdapter({
+    baseUrl: "http://127.0.0.1:18080",
+    secret: "test-secret",
+    timeoutMs: 20,
+    fetchImpl: async (url, init) => {
+      void url;
+      signalAtRequest = init.signal;
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return makeJsonResponse({ success: true, status: "solved" });
+    },
+  });
+  const result = await wideAdapter.requestSolve({
+    url: "https://example.com/c",
+    accountId: "acc-1",
+    browserTimeout: 1,
+  });
+  assert.equal(result.success, true);
+  assert.equal(result.status, "solved");
+  assert.ok(signalAtRequest);
+  assert.equal(signalAtRequest.aborted, false);
 });
 
 test("captcha-solver-adapter 处理非 2xx、非 JSON 与字段缺失", async () => {
@@ -659,4 +692,30 @@ test("listing-draft-service 拒绝空串与布尔价格，且 runtime-status 捕
   const status = await statusService.getStatus();
   assert.equal(status.runtime.captcha_assist.reachable, false);
   assert.equal(status.runtime.listing.reachable, false);
+});
+
+test("captcha-solver-adapter 在非 2xx 响应下调用 response.body.cancel 释放连接", async () => {
+  let cancelled = false;
+  const adapter = createCaptchaSolverAdapter({
+    baseUrl: "http://127.0.0.1:18781",
+    secret: "secret-key",
+    fetchImpl: async () => ({
+      ok: false,
+      status: 502,
+      body: {
+        cancel: async () => {
+          cancelled = true;
+        },
+      },
+    }),
+  });
+  const result = await adapter.requestSolve({
+    url: "https://example.com/punish",
+    accountId: "acc-1",
+    browserTimeout: 10,
+  });
+  assert.equal(result.success, false);
+  assert.equal(result.status, "failed");
+  assert.equal(result.message, "solver_http_502");
+  assert.equal(cancelled, true);
 });
