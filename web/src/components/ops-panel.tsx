@@ -1,5 +1,5 @@
 import { type ColumnDef } from "@tanstack/react-table";
-import { Badge } from "@/components/ui/badge";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -26,9 +26,9 @@ export function OpsPanel({ alerts, followups }: OpsPanelProps) {
       accessorKey: "type",
       header: "告警类型",
       cell: ({ row }) => (
-        <Badge variant="destructive" className="font-mono text-xs">
+        <StatusBadge tone="danger" className="font-mono text-xs">
           {row.original.type || "alert"}
-        </Badge>
+        </StatusBadge>
       ),
     },
     {
@@ -66,11 +66,9 @@ export function OpsPanel({ alerts, followups }: OpsPanelProps) {
       cell: ({ row }) => {
         const dry = row.original.dryRun === true || row.original.status === "dry_run";
         return dry ? (
-          <Badge variant="secondary">干跑记录 (Dry-Run)</Badge>
+          <StatusBadge tone="neutral">干跑记录 (Dry-Run)</StatusBadge>
         ) : (
-          <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
-            {row.original.status || "recorded"}
-          </Badge>
+          <StatusBadge tone="success">{row.original.status || "recorded"}</StatusBadge>
         );
       },
     },
@@ -117,7 +115,10 @@ export function OpsPanel({ alerts, followups }: OpsPanelProps) {
               emptyText="当前无告警记录，各通道状态正常。"
             />
           </TabsContent>
-          <TabsContent value="followups" className="pt-3">
+          <TabsContent value="followups" className="space-y-3 pt-3">
+            <p className="callout-accent">
+              当前默认干跑（Dry-Run）：仅记录评价感谢跟进意图而不实际发送消息，首次真机校准安全。
+            </p>
             <DataTable
               columns={followupColumns}
               data={followups}

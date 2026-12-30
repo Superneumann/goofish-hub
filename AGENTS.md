@@ -2,7 +2,7 @@
 
 ## 项目定位与核心功能
 
-个人闲鱼全链路运营中枢（`127.0.0.1:18780`），采用「锁版本开源底座 + 自研 Node.js/TypeScript 薄壳中枢（Hub）+ 独立 Python 滑块与 CLI 辅助」架构，覆盖虚拟资料自动发货与选品捡漏监控，并对接 `workstation` 及关联项目（`images`、`jisu`）。
+个人闲鱼全链路运营中枢（`127.0.0.1:18780`），采用「锁版本开源底座 + 自研 Node.js/TypeScript 薄壳中枢（Hub）+ 独立 Python 滑块与 CLI 辅助」架构，覆盖虚拟资料自动发货与选品捡漏监控。
 
 - 市场监控与 AI 选品（`Usagi-org/ai-goofish-monitor`）
 - 卖家多账号运营、自动发货、擦亮／评价／求小红花（`Christ9038/Ydisks-Xianyu-Helper`）
@@ -37,7 +37,7 @@ xianyu/
 
 - 绝不在开源底座源码中直接写业务：定制逻辑全部落在 `hub/` 薄适配层中，上游升级只换锁定版本与适配层验证。
 - 进程生命周期隔离：`hub/` 与卖家引擎进程分离，改写或重启 `hub/` 严禁连带重启 `Ydisks-Xianyu-Helper`。
-- 若后续引入 Web 控制台，统一从 `D:\projects\ui-starter` 初始化前端，写 UI 先查 `web/COMPONENTS.md`，缺基础件优先用 `shadcn` CLI 拉取，严禁手写基础控件或裸 `<table>`。
+- 若后续引入或改造 Web 控制台，统一基于 `D:\projects\kits\ui-starter` 同步演进；写 UI 前必须先读 `web/DESIGN.md` 与 `web/COMPONENTS.md`，颜色/语义态一律走 `src/index.css` CSS 变量与 `<StatusBadge />` / `<ImageFrame />`，缺基础件优先用 `shadcn` CLI 拉取，严禁手写基础控件、裸 `<table>` 或零散硬编码色值。
 
 ## 项目红线
 

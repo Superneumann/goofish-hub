@@ -6,11 +6,12 @@ import {
   FileText,
   KeyRound,
   LayoutDashboard,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Sidebar,
   SidebarContent,
@@ -71,6 +73,7 @@ export default function App() {
   const [activeNav, setActiveNav] = React.useState<NavKey>("overview");
   const [loading, setLoading] = React.useState(true);
   const [hubOnline, setHubOnline] = React.useState(false);
+  const [focusMode, setFocusMode] = React.useState(false);
 
   const [health, setHealth] = React.useState<HealthResponse | null>(null);
   const [status, setStatus] = React.useState<StatusResponse | null>(null);
@@ -153,6 +156,19 @@ export default function App() {
     void refreshAll(true);
   }, [refreshAll]);
 
+  React.useEffect(() => {
+    if (!focusMode) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setFocusMode(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [focusMode]);
+
   const activeTitle = NAV_ITEMS.find((item) => item.key === activeNav)?.label ?? "运行总览";
 
   const handleSaveToken = (event: React.FormEvent) => {
@@ -163,7 +179,8 @@ export default function App() {
   };
 
   return (
-    <SidebarProvider>
+    <SidebarProvider style={{ "--sidebar-width": "14rem" } as React.CSSProperties}>
+      {focusMode ? null : (
       <Sidebar collapsible="icon">
         <SidebarHeader className="border-b border-sidebar-border px-4 py-3">
           <div className="flex items-center gap-2.5">
@@ -206,14 +223,16 @@ export default function App() {
         <SidebarFooter className="border-t border-sidebar-border p-3 text-xs text-muted-foreground">
           <div className="flex items-center justify-between">
             <span>本地回环模式</span>
-            <Badge variant={hubOnline ? "default" : "secondary"} className="text-[11px]">
+            <StatusBadge tone={hubOnline ? "success" : "neutral"} className="text-[11px]">
               {hubOnline ? "已连接" : "离线"}
-            </Badge>
+            </StatusBadge>
           </div>
         </SidebarFooter>
       </Sidebar>
+      )}
 
-      <SidebarInset>
+      <SidebarInset className={focusMode ? "relative" : undefined}>
+        {focusMode ? null : (
         <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur">
           <SidebarTrigger />
           <Separator orientation="vertical" className="h-5" />
@@ -235,8 +254,25 @@ export default function App() {
               <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
               刷新
             </Button>
+            <Button size="sm" variant="outline" onClick={() => setFocusMode(true)}>
+              <Maximize2 className="size-3.5" />
+              专注模式
+            </Button>
           </div>
         </header>
+        )}
+
+        {focusMode ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="absolute top-3 right-4 z-30 shadow-sm"
+            onClick={() => setFocusMode(false)}
+          >
+            <Minimize2 className="size-3.5" />
+            退出专注
+          </Button>
+        ) : null}
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-5">
           {activeNav === "overview" ? (

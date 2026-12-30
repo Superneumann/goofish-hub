@@ -2,8 +2,8 @@ import * as React from "react";
 import { type ColumnDef } from "@tanstack/react-table";
 import { ArrowDownToLine, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Card,
   CardContent,
@@ -32,17 +32,17 @@ interface HandoffsPanelProps {
 
 function handoffStatusBadge(status: string, conflict?: boolean) {
   if (conflict) {
-    return <Badge variant="destructive">冲突 · {status}</Badge>;
+    return <StatusBadge tone="danger">冲突 · {status}</StatusBadge>;
   }
   switch (status) {
     case "succeeded":
-      return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">已完成</Badge>;
+      return <StatusBadge tone="success">已完成</StatusBadge>;
     case "running":
-      return <Badge className="bg-indigo-600 text-white hover:bg-indigo-600">执行中</Badge>;
+      return <StatusBadge tone="info">执行中</StatusBadge>;
     case "failed":
-      return <Badge variant="destructive">失败</Badge>;
+      return <StatusBadge tone="danger">失败</StatusBadge>;
     default:
-      return <Badge variant="secondary">{status}</Badge>;
+      return <StatusBadge tone="neutral">{status}</StatusBadge>;
   }
 }
 
@@ -136,7 +136,7 @@ export function HandoffsPanel({
       accessorKey: "summary",
       header: "交接摘要",
       cell: ({ row }) => (
-        <span className="line-clamp-1 max-w-sm text-sm text-foreground">
+        <span className="line-clamp-2 max-w-sm text-sm text-foreground">
           {row.original.summary || "--"}
         </span>
       ),

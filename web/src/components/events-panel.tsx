@@ -2,7 +2,6 @@ import * as React from "react";
 import { type ColumnDef } from "@tanstack/react-table";
 import { Eye, FlaskConical } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -12,6 +11,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   Sheet,
   SheetContent,
@@ -93,16 +93,16 @@ export function EventsPanel({ monitorEvents, sellerEvents, onRefresh }: EventsPa
       accessorKey: "eventType",
       header: "事件类型",
       cell: ({ row }) => (
-        <Badge variant="outline" className="font-mono text-xs">
+        <StatusBadge tone="info" className="font-mono text-xs">
           {row.original.eventType}
-        </Badge>
+        </StatusBadge>
       ),
     },
     {
       accessorKey: "summary",
       header: "内容摘要",
       cell: ({ row }) => (
-        <span className="line-clamp-1 max-w-md text-foreground">{row.original.summary}</span>
+        <span className="line-clamp-2 max-w-md text-foreground">{row.original.summary}</span>
       ),
     },
     {
@@ -178,7 +178,7 @@ export function EventsPanel({ monitorEvents, sellerEvents, onRefresh }: EventsPa
             </SheetDescription>
           </SheetHeader>
           {selected ? (
-            <pre className="mt-4 max-h-[520px] overflow-auto rounded-lg border bg-slate-950 p-3 text-xs text-slate-100">
+            <pre className="mt-4 max-h-[520px] overflow-auto rounded-lg border bg-[var(--image-bg)] p-3 text-xs text-slate-100">
               {JSON.stringify(selected.raw, null, 2)}
             </pre>
           ) : null}

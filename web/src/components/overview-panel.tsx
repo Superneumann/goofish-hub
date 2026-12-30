@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { StatusBadge } from "@/components/ui/status-badge";
 import {
   type HealthResponse,
   type RuntimeProbe,
@@ -78,16 +79,12 @@ const RUNTIME_ITEMS: Array<{
 
 function probeBadge(probe?: RuntimeProbe) {
   if (!probe) {
-    return <Badge variant="outline">未探测</Badge>;
+    return <StatusBadge tone="neutral">未探测</StatusBadge>;
   }
   if (probe.reachable) {
-    return (
-      <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
-        在线 · {probe.latencyMs}ms
-      </Badge>
-    );
+    return <StatusBadge tone="success">在线 · {probe.latencyMs}ms</StatusBadge>;
   }
-  return <Badge variant="secondary">未运行 / 离线</Badge>;
+  return <StatusBadge tone="danger">未运行 / 离线</StatusBadge>;
 }
 
 export function OverviewPanel({
@@ -101,23 +98,19 @@ export function OverviewPanel({
   onNavigate,
 }: OverviewPanelProps) {
   return (
-    <div className="space-y-6">
-      <Card className="border-amber-200 bg-amber-50/70">
-        <CardHeader className="pb-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="flex items-center gap-2 text-base text-amber-950">
-              <ShieldAlert className="size-4 text-amber-700" />
-              卖家主引擎受保护常驻与风控隔离边界
-            </CardTitle>
-            <Badge variant="outline" className="border-amber-300 bg-white text-amber-900">
-              生命周期解耦
-            </Badge>
-          </div>
-          <CardDescription className="text-amber-900/90">
-            本控制台与 Hub 中枢的刷新、重启或升级绝不连带启停卖家主进程；监控采集须固定使用独立小号，严禁同号双连接。
-          </CardDescription>
-        </CardHeader>
-      </Card>
+    <div className="space-y-4">
+      <div className="callout-accent callout-accent--warning">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-2 font-medium">
+            <ShieldAlert className="size-4 shrink-0" />
+            卖家主引擎受保护常驻与风控隔离边界
+          </span>
+          <StatusBadge tone="warning">生命周期解耦</StatusBadge>
+        </div>
+        <p className="mt-0.5 text-xs opacity-90">
+          本控制台与 Hub 中枢的刷新、重启或升级绝不连带启停卖家主进程；监控采集须固定使用独立小号，严禁同号双连接。
+        </p>
+      </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>

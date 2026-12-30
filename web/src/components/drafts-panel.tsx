@@ -1,8 +1,7 @@
 import * as React from "react";
 import { type ColumnDef } from "@tanstack/react-table";
-import { Eye, FlaskConical, Plus, Send } from "lucide-react";
+import { Eye, FlaskConical, LayoutGrid, List, Plus, Send } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -29,6 +28,8 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
+import { ImageFrame } from "@/components/ui/image-frame";
+import { StatusBadge, type StatusTone } from "@/components/ui/status-badge";
 import { type ListingDraft, formatHubError, formatTime, hubApi } from "@/lib/api";
 
 interface DraftsPanelProps {
@@ -36,17 +37,39 @@ interface DraftsPanelProps {
   onRefresh: () => Promise<void>;
 }
 
-function statusBadge(status: string) {
+function statusTone(status: string): StatusTone {
   switch (status) {
     case "prepared":
-      return <Badge className="bg-indigo-600 text-white hover:bg-indigo-600">已预览就绪</Badge>;
+      return "info";
     case "published":
-      return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">已发布</Badge>;
+      return "success";
     case "failed":
-      return <Badge variant="destructive">失败</Badge>;
+      return "danger";
     default:
-      return <Badge variant="secondary">草稿</Badge>;
+      return "neutral";
   }
+}
+
+function statusLabel(status: string) {
+  switch (status) {
+    case "prepared":
+      return "已预览就绪";
+    case "published":
+      return "已发布";
+    case "failed":
+      return "失败";
+    default:
+      return "草稿";
+  }
+}
+
+function statusBadge(status: string) {
+  return <StatusBadge tone={statusTone(status)}>{statusLabel(status)}</StatusBadge>;
+}
+
+function firstImageSrc(draft: ListingDraft): string | null {
+  const first = draft.images.find((item) => item.trim() !== "");
+  return first ?? null;
 }
 
 export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
@@ -54,6 +77,18 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
   const [selectedDraft, setSelectedDraft] = React.useState<ListingDraft | null>(null);
   const [publishTarget, setPublishTarget] = React.useState<ListingDraft | null>(null);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [viewMode, setViewMode] = React.useState<"grid" | "table">("grid");
+  const [keyword, setKeyword] = React.useState("");
+  const [previewDraft, setPreviewDraft] = React.useState<ListingDraft | null>(null);
+
+  const filteredDrafts = React.useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    if (!q) return drafts;
+    return drafts.filter(
+      (draft) =>
+        draft.title.toLowerCase().includes(q) || draft.draftId.toLowerCase().includes(q),
+    );
+  }, [drafts, keyword]);
 
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
@@ -218,16 +253,125 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
             </Button>
           </div>
         </CardHeader>
-        <CardContent>
-          <DataTable
-            columns={columns}
-            data={drafts}
-            searchKey="title"
-            searchPlaceholder="按商品标题搜索草稿..."
-            emptyText="暂无上架草稿，可新建草稿或从跨项目交接一键导入。"
-          />
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="按商品标题或草稿 ID 过滤..."
+              className="h-8 max-w-xs"
+            />
+            <div className="flex items-center gap-1 rounded-md border p-0.5">
+              <Button
+                size="sm"
+                variant={viewMode === "grid" ? "secondary" : "ghost"}
+                className="h-7 px-2"
+                onClick={() => setViewMode("grid")}
+              >
+                <LayoutGrid className="size-3.5" />
+                网格
+              </Button>
+              <Button
+                size="sm"
+                variant={viewMode === "table" ? "secondary" : "ghost"}
+                className="h-7 px-2"
+                onClick={() => setViewMode("table")}
+              >
+                <List className="size-3.5" />
+                列表
+              </Button>
+            </div>
+          </div>
+
+          {viewMode === "grid" ? (
+            filteredDrafts.length === 0 ? (
+              <div className="rounded-lg border border-dashed p-6 text-center text-xs text-muted-foreground">
+                暂无上架草稿，可新建草稿或从跨项目交接一键导入。
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4">
+                {filteredDrafts.map((draft) => {
+                  const isBusy = busyId === draft.draftId;
+                  const cover = firstImageSrc(draft);
+                  return (
+                    <Card key={draft.draftId} className="overflow-hidden">
+                      <ImageFrame
+                        src={cover}
+                        alt={draft.title}
+                        emptyText="无封面图"
+                        className="aspect-video w-full"
+                        onClick={() => setPreviewDraft(draft)}
+                      />
+                      <CardContent className="space-y-2 p-3">
+                        <div className="line-clamp-2 text-sm font-medium text-foreground">
+                          {draft.title}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          {statusBadge(draft.status)}
+                          <span className="tabular-nums text-xs text-muted-foreground">
+                            {draft.price !== null ? `¥${draft.price}` : "--"}
+                          </span>
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          {draft.draftId}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => handlePrepare(draft)}
+                          >
+                            <FlaskConical className="size-3.5" />
+                            Dry-Run
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setSelectedDraft(draft)}>
+                            <Eye className="size-3.5" />
+                            详情
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={isBusy}
+                            onClick={() => setPublishTarget(draft)}
+                          >
+                            <Send className="size-3.5" />
+                            发布
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )
+          ) : (
+            <DataTable
+              columns={columns}
+              data={filteredDrafts}
+              emptyText="暂无上架草稿，可新建草稿或从跨项目交接一键导入。"
+            />
+          )}
         </CardContent>
       </Card>
+
+      <Dialog
+        open={previewDraft !== null}
+        onOpenChange={(open) => !open && setPreviewDraft(null)}
+      >
+        <DialogContent className="sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{previewDraft?.title ?? "大图预览"}</DialogTitle>
+            <DialogDescription>{previewDraft?.draftId}</DialogDescription>
+          </DialogHeader>
+          <ImageFrame
+            src={previewDraft ? firstImageSrc(previewDraft) : null}
+            alt={previewDraft?.title ?? "大图预览"}
+            emptyText="无封面图"
+            className="aspect-[16/10] w-full"
+          />
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
@@ -332,9 +476,16 @@ export function DraftsPanel({ drafts, onRefresh }: DraftsPanelProps) {
                 <div>关联交接单：{selectedDraft.handoffId || "无"}</div>
                 <div>准备时间：{formatTime(selectedDraft.preparedAt)}</div>
               </div>
+              {selectedDraft.lastError ? (
+                <div className="callout-accent callout-accent--danger whitespace-pre-wrap break-words">
+                  {typeof selectedDraft.lastError === "string"
+                    ? selectedDraft.lastError
+                    : JSON.stringify(selectedDraft.lastError, null, 2)}
+                </div>
+              ) : null}
               <div>
                 <div className="mb-1.5 font-semibold text-foreground">完整 JSON / Dry-Run 载荷</div>
-                <pre className="max-h-[420px] overflow-auto rounded-lg border bg-slate-950 p-3 text-slate-100">
+                <pre className="max-h-[420px] overflow-auto rounded-lg border bg-[var(--image-bg)] p-3 text-slate-100">
                   {JSON.stringify(selectedDraft, null, 2)}
                 </pre>
               </div>

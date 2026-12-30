@@ -2,7 +2,6 @@ import * as React from "react";
 import { type ColumnDef } from "@tanstack/react-table";
 import { Plus, Sparkles } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -21,6 +20,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { type PricingRule, formatHubError, hubApi } from "@/lib/api";
 
 interface PricingPanelProps {
@@ -156,9 +156,9 @@ export function PricingPanel({
       accessorKey: "floorPrice",
       header: "底价护栏",
       cell: ({ row }) => (
-        <Badge variant="secondary" className="tabular-nums">
+        <StatusBadge tone="info" className="tabular-nums">
           底价 ¥{row.original.floorPrice}
-        </Badge>
+        </StatusBadge>
       ),
     },
     {
@@ -181,23 +181,41 @@ export function PricingPanel({
     },
   ];
 
+  const ruleCount = rules.length;
+  const lowestFloor = ruleCount > 0 ? Math.min(...rules.map((rule) => rule.floorPrice)) : null;
+  const maxRoundsOverall = ruleCount > 0 ? Math.max(...rules.map((rule) => rule.maxRounds)) : null;
+
   return (
     <div className="space-y-4">
       {authError ? (
-        <Card className="border-destructive/40 bg-destructive/5">
-          <CardHeader className="pb-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-base text-destructive">需要会话 Bearer Token</CardTitle>
-                <CardDescription>{authError}</CardDescription>
-              </div>
-              <Button size="sm" onClick={onOpenTokenDialog}>
-                设置会话 Token
-              </Button>
-            </div>
-          </CardHeader>
-        </Card>
+        <div className="callout-accent callout-accent--danger flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs font-semibold">需要会话 Bearer Token</p>
+            <p className="truncate text-xs opacity-90">{authError}</p>
+          </div>
+          <Button size="sm" variant="outline" onClick={onOpenTokenDialog}>
+            设置会话 Token
+          </Button>
+        </div>
       ) : null}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+        <span>
+          规则总数 <strong className="text-foreground tabular-nums">{ruleCount}</strong>
+        </span>
+        <span>
+          最低底价{" "}
+          <strong className="text-foreground tabular-nums">
+            {lowestFloor === null ? "—" : `¥${lowestFloor}`}
+          </strong>
+        </span>
+        <span>
+          最长议价轮次{" "}
+          <strong className="text-foreground tabular-nums">
+            {maxRoundsOverall === null ? "—" : `${maxRoundsOverall} 轮`}
+          </strong>
+        </span>
+      </div>
 
       <Card>
         <CardHeader>

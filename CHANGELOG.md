@@ -2,6 +2,13 @@
 
 本项目演进记录（供人工查阅及 `workstation` `#tech` 技术档案自动采集）。
 
+## [0.3.1] - 2026-12-28
+
+### Changed
+- 按 `ui-starter` 审美规范重构 `web/` 控制台：同步冷灰画布（`#f4f6fa`）、理性靛蓝主色（`#4d5ce5`）、四态软底语义色与暗色看图画布（`#0f172a`），引入 `StatusBadge`、`ImageFrame`、`web/DESIGN.md` 并更新 `AGENTS.md` 规范约束。
+- 业务面板全面消除零散硬编码色值，采用 `.callout-accent` 左竖线提示条与 `StatusBadge`；草稿箱支持网格/列表双视图切换与大图预览弹窗；主骨架侧栏收敛至 `224px` 并新增可按 `Escape` 退出的全屏专注模式。
+- 新增 `tests/web-design-spec.test.mjs` 规范与构建产物自动化校验。
+
 ## [0.3.0] - 2026-12-26
 
 ### Added

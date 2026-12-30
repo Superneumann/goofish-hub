@@ -25,6 +25,8 @@
 | Accordion | `@/components/ui/accordion` | shadcn (Radix)；折叠面板 |
 | Table | `@/components/ui/table` | shadcn；静态语义表格原语 |
 | DataTable | `@/components/ui/data-table` | TanStack Table；搜索、吸顶滚动（`max-h-[340px]`）、自动分页 |
+| StatusBadge | `@/components/ui/status-badge` | 自研通用原语；四态软底语义胶囊（neutral/info/success/warning/danger） |
+| ImageFrame | `@/components/ui/image-frame` | 自研通用原语；暗色画布看图容器（#0f172a 底、加载降级、点击放大） |
 
 ## 三条铁律
 
