@@ -138,6 +138,14 @@ export function loadHubConfig(env = process.env) {
       livePublishEnabled: readBoolean(source, ["XY_LISTING_LIVE_PUBLISH_ENABLED"], false),
       cliTimeoutMs: readInteger(source, ["XY_LISTING_CLI_TIMEOUT_MS"], DEFAULT_CLI_TIMEOUT_MS, { min: 1 }),
     },
+    guard: {
+      ingestToken: readString(source, ["XY_INGEST_TOKEN"], ""),
+      ipHashSalt: readString(source, ["XY_GUARD_IP_HASH_SALT"], ""),
+      detailPerHour: readInteger(source, ["XY_GUARD_DETAIL_PER_HOUR"], 25, { min: 1, max: 500 }),
+      detailPerDay: readInteger(source, ["XY_GUARD_DETAIL_PER_DAY"], 80, { min: 1, max: 5000 }),
+      listPerHour: readInteger(source, ["XY_GUARD_LIST_PER_HOUR"], 20, { min: 1, max: 500 }),
+      maxIngestBatch: readInteger(source, ["XY_GUARD_MAX_INGEST_BATCH"], 200, { min: 1, max: 1000 }),
+    },
   };
 }
 

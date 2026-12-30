@@ -14,6 +14,7 @@ import { createOpenAiCompatibleClient } from "./services/llm-client.mjs";
 import { createPricingAgentService } from "./services/pricing-agent.mjs";
 import { createOpsEnhancer } from "./services/ops-enhancer.mjs";
 import { createListingDraftService } from "./services/listing-draft-service.mjs";
+import { createRiskGuardService } from "./services/risk-guard.mjs";
 import { createHubServer } from "./server.mjs";
 
 function log(event, detail) {
@@ -68,6 +69,8 @@ export function buildHub(env) {
     listingAdapter,
   });
 
+  const riskGuard = createRiskGuardService({ store, config, dataDir: config.dataDir });
+
   const hub = createHubServer({
     config,
     store,
@@ -79,6 +82,7 @@ export function buildHub(env) {
     opsEnhancer,
     captchaSolverAdapter,
     listingDraftService,
+    riskGuard,
   });
   return { hub, config, listingAdapter };
 }

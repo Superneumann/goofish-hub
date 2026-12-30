@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Xianyu Passive Collector",
+  "version": "1.0.0",
+  "description": "Read-only passive MTOP response observer for the local Xianyu Hub.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://*.goofish.com/*",
+    "http://127.0.0.1:18780/*"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*.goofish.com/*"],
+      "js": ["main-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://*.goofish.com/*"],
+      "js": ["isolated-bridge.js"],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ]
+}
