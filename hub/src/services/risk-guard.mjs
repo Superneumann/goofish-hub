@@ -129,6 +129,37 @@ function normalizeIp(ip) {
   return octets ? octets.join(".") : trimmed;
 }
 
+export function computePausedScopes(state) {
+  const globalGuard =
+    state && typeof state === "object" &&
+    state.global_guard && typeof state.global_guard === "object"
+      ? state.global_guard
+      : {};
+  const entries =
+    state && typeof state === "object" &&
+    state.egress_ledger && typeof state.egress_ledger === "object"
+      ? Object.values(state.egress_ledger)
+      : [];
+  const allPaused =
+    globalGuard.kill_switch === true ||
+    globalGuard.circuit_state === "FAIL_CLOSED";
+  const linkBlocked = entries.some(
+    (entry) =>
+      entry &&
+      typeof entry === "object" &&
+      (entry.health_status === "OPEN_MANUAL" ||
+        entry.health_status === "COOLDOWN"),
+  );
+  const monitorBlocked = allPaused || linkBlocked;
+  return {
+    monitor_crawl: monitorBlocked,
+    ext_auto_refresh: monitorBlocked,
+    draft_publish: monitorBlocked,
+    rate_followup: allPaused,
+    auto_pricing: allPaused,
+  };
+}
+
 export function maskIp(ip) {
   if (typeof ip !== "string") {
     return "unknown";
@@ -515,6 +546,7 @@ export function createRiskGuardService({
       },
       host_network: { ...state.host_network },
       egress_ledger: ledger,
+      paused_scopes: computePausedScopes(state),
       recent_events: Array.isArray(state.recent_events)
         ? state.recent_events.slice(Math.max(state.recent_events.length - MAX_RECENT_EVENTS, 0))
         : [],
@@ -848,8 +880,9 @@ export function createRiskGuardService({
     };
   }
 
-  async function ackManualReset({ egressId, note = "" } = {}) {
+  async function ackManualReset({ egressId, note = "", cookieUpdated = false } = {}) {
     requireEgressId(egressId);
+    const normalizedCookieUpdated = Boolean(cookieUpdated);
     const state = await store.updateState(
       STATE_NAMESPACE,
       (raw) => {
@@ -867,6 +900,7 @@ export function createRiskGuardService({
           type: "ACK_MANUAL_RESET",
           egress_id: egressId,
           note: typeof note === "string" ? note.slice(0, 200) : "",
+          cookie_updated: normalizedCookieUpdated,
           health_status: entry.health_status,
         });
         recomputeGlobalState(next);

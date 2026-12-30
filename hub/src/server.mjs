@@ -639,7 +639,11 @@ export function createHubServer({
     requireWriteAuth(req);
     const payload = await readJsonBody(req);
     const source = payload && typeof payload === "object" ? payload : {};
-    const egress = await service.ackManualReset({ egressId, note: source.note ?? "" });
+    const egress = await service.ackManualReset({
+      egressId,
+      note: source.note ?? "",
+      cookieUpdated: Boolean(source.cookie_updated ?? source.cookieUpdated),
+    });
     sendJson(res, 200, { ok: true, egress });
   }
 

@@ -109,6 +109,85 @@ export interface HandoffRecord {
   [key: string]: unknown;
 }
 
+export type GuardCircuitState = "CLOSED" | "COOLDOWN" | "FAIL_CLOSED" | "KILL_SWITCH";
+
+export interface GuardPolicy {
+  detail_per_hour: number;
+  detail_per_day: number;
+  list_per_hour: number;
+  max_ingest_batch: number;
+}
+
+export interface GuardGlobalState {
+  kill_switch: boolean;
+  kill_reason: string | null;
+  kill_triggered_at: string | null;
+  circuit_state: GuardCircuitState;
+  protected_never_restart: string[];
+}
+
+export interface GuardHostNetwork {
+  direct_public_ip_masked: string;
+  direct_public_ip_hash: string | null;
+  last_probed_at: string | null;
+  probe_ok: boolean;
+}
+
+export interface GuardCounters {
+  success: number;
+  fail: number;
+  risk_hit: number;
+  detail_reads: number;
+  list_reads: number;
+}
+
+export interface GuardEgressBackoff {
+  level: number;
+  last_risk_at: string | null;
+  last_cooldown_until: number | null;
+}
+
+export interface GuardEgressEntry {
+  egress_id: string;
+  health_status: string;
+  isolation_ok: boolean;
+  requires_ip_isolation: boolean;
+  requires_manual_ack: boolean;
+  cooldown_until: number | null;
+  post_cooldown_ok_streak: number;
+  public_ip_masked: string;
+  verified_public_ip_masked?: string;
+  public_ip_hash: string | null;
+  label?: string;
+  type?: string;
+  role?: string;
+  backoff: GuardEgressBackoff;
+  counters: {
+    window_1h: GuardCounters;
+    window_24h: GuardCounters;
+  };
+  meta: Record<string, unknown>;
+  updated_at: string | null;
+}
+
+export interface GuardOverviewResponse {
+  schema_version: number;
+  updated_at: string | null;
+  policy: GuardPolicy;
+  global_guard: GuardGlobalState;
+  host_network: GuardHostNetwork;
+  egress_ledger: Record<string, GuardEgressEntry>;
+  recent_events: Record<string, unknown>[];
+  paused_scopes?: Record<string, boolean>;
+}
+
+export interface GuardEgressProbePayload {
+  egress_id: string;
+  ok: boolean;
+  public_ip: string;
+  meta?: Record<string, unknown>;
+}
+
 export class HubApiError extends Error {
   status: number;
   code: string;
@@ -131,10 +210,23 @@ const ERROR_TEXT_MAP: Record<string, string> = {
   HANDOFF_NOT_FOUND: "指定的交接记录不存在",
   DRAFT_TITLE_REQUIRED: "草稿标题不能为空",
   DRAFT_PRICE_INVALID: "价格必须为非负数字",
+  RISK_GUARD_BLOCKED: "风控熔断已拦截当前操作，请避开冷却期后再试",
+  GLOBAL_KILL_SWITCH: "全局风控急停开关已开启，所有对外操作已暂停",
+  EGRESS_FAIL_CLOSED_OR_UNISOLATED: "出口网络隔离未通过校验，已按 fail-closed 策略阻断",
+  OPEN_MANUAL_ACK_REQUIRED: "风控熔断已升级，需人工确认复位后才能恢复",
+  COOLDOWN_ACTIVE: "风控退避冷却进行中，请稍后再试",
+  enabled_boolean_required: "急停开关参数 enabled 必须为布尔值",
+  risk_guard_unavailable: "风控熔断服务暂不可用，已按 fail-closed 策略阻断",
 };
 
 export function formatHubError(error: unknown): string {
   if (error instanceof HubApiError) {
+    if (
+      error.code === "RISK_GUARD_BLOCKED" &&
+      Object.prototype.hasOwnProperty.call(ERROR_TEXT_MAP, error.message)
+    ) {
+      return ERROR_TEXT_MAP[error.message];
+    }
     if (Object.prototype.hasOwnProperty.call(ERROR_TEXT_MAP, error.code)) {
       return ERROR_TEXT_MAP[error.code];
     }
@@ -276,6 +368,41 @@ export const hubApi = {
       body: record,
       token,
     }),
+  getGuardOverview: () =>
+    requestJson<{ ok: boolean; guard: GuardOverviewResponse }>("/api/v1/guard/overview"),
+  setGuardKillSwitch: (enabled: boolean, reason: string | null, token?: string) =>
+    requestJson<{ ok: boolean; global_guard: GuardGlobalState }>("/api/v1/guard/kill-switch", {
+      method: "POST",
+      body: { enabled, reason },
+      token,
+    }),
+  ackGuardReset: (
+    egressId: string,
+    note: string,
+    token?: string,
+    cookieUpdated?: boolean,
+  ) =>
+    requestJson<{ ok: boolean; egress: GuardEgressEntry }>(
+      `/api/v1/guard/egress/${encodeURIComponent(egressId)}/ack-reset`,
+      {
+        method: "POST",
+        body: { note, cookie_updated: Boolean(cookieUpdated) },
+        token,
+      },
+    ),
+  reportEgressProbe: (payload: GuardEgressProbePayload, token?: string) => {
+    if (typeof payload.ok !== "boolean") {
+      throw new HubApiError(
+        0,
+        "INVALID_PROBE_PAYLOAD",
+        "上报探针结果必须显式提供布尔值 ok，禁止发送空探活请求",
+      );
+    }
+    return requestJson<{ ok: boolean; egress: GuardEgressEntry }>(
+      "/api/v1/guard/egress/probe",
+      { method: "POST", body: payload, token },
+    );
+  },
 };
 
 export function formatTime(iso?: string | null): string {

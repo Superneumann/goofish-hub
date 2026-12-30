@@ -31,6 +31,7 @@ export function buildHub(env) {
   const config = loadHubConfig(env);
   const store = createJsonStore(config.dataDir);
   const monitorAdapter = createMonitorAdapter({ store });
+  const riskGuard = createRiskGuardService({ store, config, dataDir: config.dataDir });
 
   const llmClient = createOpenAiCompatibleClient({
     baseUrl: config.llm.baseUrl,
@@ -39,7 +40,12 @@ export function buildHub(env) {
     timeoutMs: config.llm.timeoutMs,
   });
   const pricingAgent = createPricingAgentService({ config, store, llmClient });
-  const opsEnhancer = createOpsEnhancer({ config, store });
+  const opsEnhancer = createOpsEnhancer({
+    config,
+    store,
+    riskGuard,
+    defaultEgressId: config.guard.sellerEgressId,
+  });
 
   const sellerAdapter = createSellerAdapter({
     store,
@@ -61,7 +67,13 @@ export function buildHub(env) {
     cliTimeoutMs: config.listing.cliTimeoutMs,
     execFileImpl: execFile,
   });
-  const listingDraftService = createListingDraftService({ store, listingAdapter, handoffService });
+  const listingDraftService = createListingDraftService({
+    store,
+    listingAdapter,
+    handoffService,
+    riskGuard,
+    defaultEgressId: config.guard.sellerEgressId,
+  });
 
   const runtimeStatus = createRuntimeStatusService({
     config,
@@ -69,7 +81,6 @@ export function buildHub(env) {
     listingAdapter,
   });
 
-  const riskGuard = createRiskGuardService({ store, config, dataDir: config.dataDir });
 
   const hub = createHubServer({
     config,

@@ -6,6 +6,8 @@ const DEFAULT_LIST_LIMIT = 50;
 const DEFAULT_POLISH_FAILURE_THRESHOLD = 3;
 const DEFAULT_ALERT_DEDUP_SEC = 300;
 const DEFAULT_FOLLOWUP_MESSAGE = "亲，感谢您的评价与信任～后续使用中如有任何问题，随时联系我，老客户回购还有专属优惠哦！";
+const DEFAULT_EGRESS_ID = "egress-seller-default";
+const EGRESS_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 const DEFAULT_EVENT_NAMES = {
   rate_followup: ["order.rated", "order.rate_followup", "order.rated_followup"],
@@ -156,6 +158,14 @@ export function createOpsEnhancer(options = {}) {
   const ydisksClient = source.ydisksClient;
   const notifyFn = typeof source.notifyFn === "function" ? source.notifyFn : null;
   const clock = typeof source.now === "function" ? source.now : () => Date.now();
+  const riskGuard =
+    isPlainObject(source.riskGuard) && typeof source.riskGuard.reportOutcome === "function"
+      ? source.riskGuard
+      : null;
+  const defaultEgressId =
+    typeof source.defaultEgressId === "string" && EGRESS_ID_RE.test(source.defaultEgressId)
+      ? source.defaultEgressId
+      : DEFAULT_EGRESS_ID;
 
   if (!store || typeof store.readState !== "function" || typeof store.writeState !== "function") {
     throw new TypeError("createOpsEnhancer requires a store with readState/writeState");
@@ -528,12 +538,43 @@ export function createOpsEnhancer(options = {}) {
     return { action: "ignored", reason: "polish_success_reset" };
   }
 
+  function resolveEgressId(event, payload) {
+    const explicit = readField(event, payload, ["egressId", "egress_id"]);
+    if (explicit !== null && EGRESS_ID_RE.test(explicit)) {
+      return explicit;
+    }
+    return defaultEgressId;
+  }
+
   async function processRiskTriggered(event, payload) {
     const accountId =
       readField(event, payload, ["accountId", "account_id", "sellerId", "seller_id", "shopId"]) || "unknown_account";
     const alert = buildAlertRecord("risk_triggered", "risk_triggered", accountId, event, payload, {});
+    let guardReport = null;
+    if (riskGuard !== null) {
+      const egressId = resolveEgressId(event, payload);
+      const riskCode =
+        readField(event, payload, ["riskCode", "risk_code", "code"]) || "risk_triggered";
+      const action = readField(event, payload, ["action"]) === "list" ? "list" : "detail";
+      try {
+        await riskGuard.reportOutcome({
+          egressId,
+          source: "ops_enhancer",
+          action,
+          outcome: "risk_hit",
+          riskCode,
+        });
+        guardReport = { ok: true, egressId };
+      } catch (error) {
+        guardReport = { ok: false, egressId, error: "risk_guard_report_failed" };
+      }
+    }
     await dispatchAlert(alert);
-    return { action: "alert_recorded", reason: "risk_triggered" };
+    return {
+      action: "alert_recorded",
+      reason: "risk_triggered",
+      ...(guardReport !== null ? { guardReport } : {}),
+    };
   }
 
   async function processSellerEvent(event) {

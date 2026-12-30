@@ -21,7 +21,9 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { GuardLedgerPanel } from "@/components/guard-ledger-panel";
 import {
+  type GuardOverviewResponse,
   type HealthResponse,
   type RuntimeProbe,
   type StatusResponse,
@@ -38,6 +40,11 @@ interface OverviewPanelProps {
   alertCount: number;
   loading: boolean;
   onNavigate: (tab: string) => void;
+  guard?: GuardOverviewResponse | null;
+  nowMs?: number;
+  agentToken?: string;
+  guardRefreshing?: boolean;
+  onRefreshGuard?: () => void | Promise<void>;
 }
 
 const RUNTIME_ITEMS: Array<{
@@ -96,18 +103,23 @@ export function OverviewPanel({
   alertCount,
   loading,
   onNavigate,
+  guard = null,
+  nowMs,
+  agentToken,
+  guardRefreshing = false,
+  onRefreshGuard,
 }: OverviewPanelProps) {
   return (
     <div className="space-y-4">
-      <div className="callout-accent callout-accent--warning">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="callout-accent callout-accent--warning space-y-1 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="flex items-center gap-2 font-medium">
             <ShieldAlert className="size-4 shrink-0" />
             卖家主引擎受保护常驻与风控隔离边界
           </span>
-          <StatusBadge tone="warning">生命周期解耦</StatusBadge>
+          <StatusBadge tone="warning" className="shrink-0">生命周期解耦</StatusBadge>
         </div>
-        <p className="mt-0.5 text-xs opacity-90">
+        <p className="text-xs leading-relaxed opacity-90">
           本控制台与 Hub 中枢的刷新、重启或升级绝不连带启停卖家主进程；监控采集须固定使用独立小号，严禁同号双连接。
         </p>
       </div>
@@ -191,17 +203,17 @@ export function OverviewPanel({
             return (
               <Card key={item.key}>
                 <CardHeader className="pb-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex size-9 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
                         <Icon className="size-4" />
                       </div>
-                      <div>
+                      <div className="min-w-0 space-y-1">
                         <CardTitle className="text-base">{item.title}</CardTitle>
-                        <CardDescription className="text-xs">{item.subtitle}</CardDescription>
+                        <CardDescription className="text-xs leading-relaxed">{item.subtitle}</CardDescription>
                       </div>
                     </div>
-                    {probeBadge(probe)}
+                    <div className="shrink-0">{probeBadge(probe)}</div>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-2 pt-0 text-xs text-muted-foreground">
@@ -216,6 +228,14 @@ export function OverviewPanel({
           })}
         </div>
       </div>
+
+      <GuardLedgerPanel
+        guard={guard}
+        nowMs={nowMs}
+        agentToken={agentToken}
+        refreshing={guardRefreshing}
+        onRefresh={onRefreshGuard ?? (() => undefined)}
+      />
 
       <Card>
         <CardHeader className="pb-3">

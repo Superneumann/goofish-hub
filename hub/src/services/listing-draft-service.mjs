@@ -2,6 +2,8 @@ const DRAFTS_NAMESPACE = "listing_drafts";
 const DEFAULT_LIST_LIMIT = 50;
 const DEFAULT_PUBLISHING_TIMEOUT_MS = 5 * 60_000;
 const DRAFT_STATUSES = ["draft", "prepared", "publishing", "published", "failed"];
+const DEFAULT_EGRESS_ID = "egress-seller-default";
+const EGRESS_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 let draftCounter = 0;
 
@@ -154,6 +156,8 @@ export function createListingDraftService({
   handoffService,
   publishingTimeoutMs,
   now,
+  riskGuard,
+  defaultEgressId,
 } = {}) {
   if (
     !store ||
@@ -169,6 +173,16 @@ export function createListingDraftService({
       ? publishingTimeoutMs
       : DEFAULT_PUBLISHING_TIMEOUT_MS;
   const nowMs = typeof now === "function" ? now : Date.now;
+  const resolvedRiskGuard =
+    riskGuard !== null &&
+    typeof riskGuard === "object" &&
+    typeof riskGuard.checkPermit === "function"
+      ? riskGuard
+      : null;
+  const resolvedDefaultEgressId =
+    typeof defaultEgressId === "string" && EGRESS_ID_PATTERN.test(defaultEgressId)
+      ? defaultEgressId
+      : DEFAULT_EGRESS_ID;
 
   async function readAll() {
     const data = await store.readState(DRAFTS_NAMESPACE, []);
@@ -350,6 +364,38 @@ export function createListingDraftService({
     }
     if (!listingAdapter || typeof listingAdapter.publishItem !== "function") {
       throw httpError(500, "LISTING_ADAPTER_UNAVAILABLE", "listingAdapter is not configured");
+    }
+
+    if (resolvedRiskGuard !== null) {
+      const requestedEgressId =
+        typeof flags.egressId === "string"
+          ? flags.egressId
+          : typeof flags.egress_id === "string"
+            ? flags.egress_id
+            : null;
+      const egressId =
+        requestedEgressId !== null && EGRESS_ID_PATTERN.test(requestedEgressId)
+          ? requestedEgressId
+          : resolvedDefaultEgressId;
+      let permit;
+      try {
+        permit = await resolvedRiskGuard.checkPermit({ egressId, action: "detail" });
+      } catch (error) {
+        throw httpError(503, "RISK_GUARD_UNAVAILABLE", "risk_guard_check_failed");
+      }
+      if (!isPlainObject(permit) || permit.allowed !== true) {
+        const reason =
+          isPlainObject(permit) && typeof permit.reason === "string" && permit.reason !== ""
+            ? permit.reason
+            : "blocked_by_risk_guard";
+        const error = httpError(429, "RISK_GUARD_BLOCKED", reason);
+        error.reason = reason;
+        error.retryAfterSec =
+          isPlainObject(permit) && Number.isFinite(permit.retry_after_sec)
+            ? permit.retry_after_sec
+            : 600;
+        throw error;
+      }
     }
 
     const claimedAt = nowMs();

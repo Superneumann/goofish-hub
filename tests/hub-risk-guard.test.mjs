@@ -7,6 +7,7 @@ import path from "node:path";
 import { createJsonStore } from "../hub/src/store.mjs";
 import { createRiskGuardService, maskIp } from "../hub/src/services/risk-guard.mjs";
 import { createHubServer } from "../hub/src/server.mjs";
+import { buildHub } from "../hub/src/index.mjs";
 
 const AGENT_TOKEN = "Bearer test-token";
 
@@ -763,4 +764,256 @@ test("对抗边界 HTTP：kill-switch 缺 enabled 返回 400 不解禁，permit 
   const localBody = await localPermit.json();
   assert.equal(localBody.ok, false);
   assert.equal(localBody.reason, "GLOBAL_KILL_SWITCH");
+});
+
+test("buildHub 全链路：risk.triggered -> 退避熔断 -> publish 拦截 -> 急停拦截", async (t) => {
+  const dir = createTempDir();
+  const env = {
+    ...process.env,
+    XIANYU_HUB_HOST: "127.0.0.1",
+    XIANYU_HUB_PORT: "0",
+    XIANYU_HUB_DATA_DIR: dir,
+    XIANYU_HUB_AGENT_TOKEN: "agent-secret",
+    XIANYU_HUB_WEBHOOK_SECRET: "",
+  };
+  const { hub } = buildHub(env);
+  const listening = await hub.start();
+  t.after(async () => {
+    await hub.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = `http://127.0.0.1:${listening.port}`;
+  const authHeaders = {
+    "content-type": "application/json",
+    authorization: "Bearer agent-secret",
+  };
+
+  const draftResponse = await fetch(`${baseUrl}/api/v1/listings/drafts`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ title: "全链路测试草稿", price: 12.5 }),
+  });
+  assert.equal(draftResponse.status, 200);
+  const draft = (await draftResponse.json()).draft;
+  assert.ok(draft && draft.draftId);
+
+  const blockedBeforeProbe = await fetch(
+    `${baseUrl}/api/v1/listings/drafts/${encodeURIComponent(draft.draftId)}/publish`,
+    {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ confirmed: true }),
+    },
+  );
+  assert.equal(blockedBeforeProbe.status, 429);
+  const blockedBeforeProbeBody = await blockedBeforeProbe.json();
+  assert.equal(blockedBeforeProbeBody.code, "RISK_GUARD_BLOCKED");
+  assert.equal(blockedBeforeProbeBody.error, "EGRESS_FAIL_CLOSED_OR_UNISOLATED");
+
+  const hostProbe = await fetch(`${baseUrl}/api/v1/guard/host/probe`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ public_ip: "203.0.113.10", ok: true }),
+  });
+  assert.equal(hostProbe.status, 200);
+  const egressProbe = await fetch(`${baseUrl}/api/v1/guard/egress/probe`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      egress_id: "egress-seller-default",
+      public_ip: "198.51.100.20",
+      ok: true,
+    }),
+  });
+  assert.equal(egressProbe.status, 200);
+  assert.equal((await egressProbe.json()).egress.health_status, "HEALTHY");
+
+  const riskWebhook = await fetch(`${baseUrl}/api/v1/webhooks/seller`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ type: "risk.triggered", item_id: "item-risk-1", risk_code: "RGV587" }),
+  });
+  assert.equal(riskWebhook.status, 200);
+
+  const overview = await (await fetch(`${baseUrl}/api/v1/guard/overview`)).json();
+  assert.equal(overview.guard.egress_ledger["egress-seller-default"].health_status, "COOLDOWN");
+
+  const blockedByCooldown = await fetch(
+    `${baseUrl}/api/v1/listings/drafts/${encodeURIComponent(draft.draftId)}/publish`,
+    {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ confirmed: true }),
+    },
+  );
+  assert.equal(blockedByCooldown.status, 429);
+  const blockedByCooldownBody = await blockedByCooldown.json();
+  assert.equal(blockedByCooldownBody.code, "RISK_GUARD_BLOCKED");
+  assert.equal(blockedByCooldownBody.error, "COOLDOWN_ACTIVE");
+
+  const killSwitch = await fetch(`${baseUrl}/api/v1/guard/kill-switch`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ enabled: true, reason: "manual_stop" }),
+  });
+  assert.equal(killSwitch.status, 200);
+
+  const permitResponse = await fetch(
+    `${baseUrl}/api/v1/guard/permit?egress_id=egress-seller-default&action=detail`,
+  );
+  assert.equal(permitResponse.status, 429);
+  const permitBody = await permitResponse.json();
+  assert.equal(permitBody.reason, "GLOBAL_KILL_SWITCH");
+
+  const blockedByKillSwitch = await fetch(
+    `${baseUrl}/api/v1/listings/drafts/${encodeURIComponent(draft.draftId)}/publish`,
+    {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ confirmed: true }),
+    },
+  );
+  assert.equal(blockedByKillSwitch.status, 429);
+  const blockedByKillSwitchBody = await blockedByKillSwitch.json();
+  assert.equal(blockedByKillSwitchBody.code, "RISK_GUARD_BLOCKED");
+  assert.equal(blockedByKillSwitchBody.error, "GLOBAL_KILL_SWITCH");
+});
+
+test("脱敏回归：overview 响应不包含完整原始 IP、ingest token 或 agent token", async (t) => {
+  const server = await startGuardServer(t, { ingestToken: "XY_INGEST_TOKEN" });
+  await server.riskGuard.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+  await server.riskGuard.updateEgressProbe({
+    egressId: "eg-1",
+    ok: true,
+    publicIp: "198.51.100.20",
+  });
+
+  const response = await fetch(`${server.baseUrl}/api/v1/guard/overview`);
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  for (const forbidden of [
+    "203.0.113.10",
+    "198.51.100.20",
+    "XY_INGEST_TOKEN",
+    "agent-secret",
+  ]) {
+    assert.equal(text.includes(forbidden), false, `overview 不应暴露 ${forbidden}`);
+  }
+  const body = JSON.parse(text);
+  assert.equal(body.guard.host_network.direct_public_ip_masked, "203.0.*.*");
+  assert.equal(body.guard.egress_ledger["eg-1"].public_ip_masked, "198.51.*.*");
+});
+
+test("paused_scopes 状态映射：CLOSED、COOLDOWN、FAIL_CLOSED、KILL_SWITCH 与静默护栏", async (t) => {
+  const closedDir = createTempDir();
+  t.after(() => fs.rmSync(closedDir, { recursive: true, force: true }));
+  const closed = createGuard({ dir: closedDir });
+  await probeHealthy(closed.service);
+
+  const closedOverview = await closed.service.getOverview();
+  assert.deepEqual(closedOverview.paused_scopes, {
+    monitor_crawl: false,
+    ext_auto_refresh: false,
+    draft_publish: false,
+    rate_followup: false,
+    auto_pricing: false,
+  });
+  assert.ok(closedOverview.global_guard.protected_never_restart.includes("ydisks_seller_engine"));
+
+  await closed.service.reportOutcome({
+    egressId: "eg-1",
+    outcome: "risk_hit",
+    riskCode: "RGV587",
+  });
+  const cooldownOverview = await closed.service.getOverview();
+  assert.equal(cooldownOverview.egress_ledger["eg-1"].health_status, "COOLDOWN");
+  assert.deepEqual(cooldownOverview.paused_scopes, {
+    monitor_crawl: true,
+    ext_auto_refresh: true,
+    draft_publish: true,
+    rate_followup: false,
+    auto_pricing: false,
+  });
+  assert.ok(cooldownOverview.global_guard.protected_never_restart.includes("ydisks_seller_engine"));
+
+  await closed.service.setKillSwitch(true, "emergency");
+  const killOverview = await closed.service.getOverview();
+  assert.equal(killOverview.global_guard.kill_switch, true);
+  assert.deepEqual(killOverview.paused_scopes, {
+    monitor_crawl: true,
+    ext_auto_refresh: true,
+    draft_publish: true,
+    rate_followup: true,
+    auto_pricing: true,
+  });
+  assert.ok(killOverview.global_guard.protected_never_restart.includes("ydisks_seller_engine"));
+
+  const failDir = createTempDir();
+  t.after(() => fs.rmSync(failDir, { recursive: true, force: true }));
+  const failClosed = createGuard({ dir: failDir });
+  await failClosed.service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+  const conflicted = await failClosed.service.updateEgressProbe({
+    egressId: "eg-1",
+    ok: true,
+    publicIp: "203.0.113.10",
+  });
+  assert.equal(conflicted.health_status, "FAIL_CLOSED");
+  const failOverview = await failClosed.service.getOverview();
+  assert.deepEqual(failOverview.paused_scopes, {
+    monitor_crawl: true,
+    ext_auto_refresh: true,
+    draft_publish: true,
+    rate_followup: true,
+    auto_pricing: true,
+  });
+  assert.ok(failOverview.global_guard.protected_never_restart.includes("ydisks_seller_engine"));
+});
+
+test("cookie_updated 回归：ack-reset HTTP 准确记录 true，未传默认 false", async (t) => {
+  const server = await startGuardServer(t);
+  await probeHealthy(server.riskGuard);
+  const authHeaders = {
+    "content-type": "application/json",
+    authorization: AGENT_TOKEN,
+  };
+
+  await server.riskGuard.reportOutcome({
+    egressId: "eg-1",
+    outcome: "risk_hit",
+    riskCode: "RGV587",
+  });
+  const withFlag = await fetch(`${server.baseUrl}/api/v1/guard/egress/eg-1/ack-reset`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ note: "已更换小号 Cookie", cookie_updated: true }),
+  });
+  assert.equal(withFlag.status, 200);
+  const overviewWithFlag = await (
+    await fetch(`${server.baseUrl}/api/v1/guard/overview`)
+  ).json();
+  const lastTrue = [...overviewWithFlag.guard.recent_events]
+    .reverse()
+    .find((ev) => ev.type === "ACK_MANUAL_RESET" && ev.note === "已更换小号 Cookie");
+  assert.ok(lastTrue, "应存在 ACK_MANUAL_RESET 事件");
+  assert.equal(lastTrue.cookie_updated, true);
+
+  await server.riskGuard.reportOutcome({
+    egressId: "eg-1",
+    outcome: "risk_hit",
+    riskCode: "RGV587",
+  });
+  const withoutFlag = await fetch(`${server.baseUrl}/api/v1/guard/egress/eg-1/ack-reset`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({ note: "仅人工验证" }),
+  });
+  assert.equal(withoutFlag.status, 200);
+  const overviewWithoutFlag = await (
+    await fetch(`${server.baseUrl}/api/v1/guard/overview`)
+  ).json();
+  const lastFalse = [...overviewWithoutFlag.guard.recent_events]
+    .reverse()
+    .find((ev) => ev.type === "ACK_MANUAL_RESET" && ev.note === "仅人工验证");
+  assert.ok(lastFalse, "应存在 ACK_MANUAL_RESET 事件");
+  assert.equal(lastFalse.cookie_updated, false);
 });

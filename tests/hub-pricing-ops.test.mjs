@@ -704,6 +704,90 @@ test("ops-enhancer 无 updateState 的 store 触发告警不抛 TypeError", asyn
   assert.equal(alerts[0].accountId, "acc-no-update");
 });
 
+test("ops-enhancer 注入 riskGuard 时自动上报风控结果并校验 egressId", async (t) => {
+  const { store } = makeStore(t);
+  const reports = [];
+  const enhancer = createOpsEnhancer({
+    config: { ops: {} },
+    store,
+    riskGuard: {
+      reportOutcome: async (input) => {
+        reports.push(input);
+      },
+    },
+  });
+
+  const first = await enhancer.processSellerEvent({
+    type: "risk.triggered",
+    payload: { accountId: "acc-guard-default", detail: "captcha storm", riskCode: "captcha_required" },
+  });
+  assert.equal(first.action, "alert_recorded");
+  assert.deepEqual(first.guardReport, { ok: true, egressId: "egress-seller-default" });
+
+  const second = await enhancer.processSellerEvent({
+    type: "risk.triggered",
+    payload: { accountId: "acc-guard-explicit", egressId: "egress-seller-2", action: "list" },
+  });
+  assert.deepEqual(second.guardReport, { ok: true, egressId: "egress-seller-2" });
+
+  const third = await enhancer.processSellerEvent({
+    type: "risk.triggered",
+    payload: { accountId: "acc-guard-invalid", egressId: "../escape" },
+  });
+  assert.deepEqual(third.guardReport, { ok: true, egressId: "egress-seller-default" });
+
+  assert.equal(reports.length, 3);
+  for (const report of reports) {
+    assert.equal(report.source, "ops_enhancer");
+    assert.equal(report.outcome, "risk_hit");
+  }
+  assert.equal(reports[0].egressId, "egress-seller-default");
+  assert.equal(reports[0].action, "detail");
+  assert.equal(reports[0].riskCode, "captcha_required");
+  assert.equal(reports[1].egressId, "egress-seller-2");
+  assert.equal(reports[1].action, "list");
+  assert.equal(reports[2].egressId, "egress-seller-default");
+});
+
+test("ops-enhancer riskGuard 上报异常仍写入告警并通知，guardReport.ok 为 false", async (t) => {
+  const { store } = makeStore(t);
+  let notified = null;
+  let resolveNotify;
+  const notifyDone = new Promise((resolve) => {
+    resolveNotify = resolve;
+  });
+  const enhancer = createOpsEnhancer({
+    config: { ops: {} },
+    store,
+    notifyFn: (alert) => {
+      notified = alert;
+      resolveNotify();
+    },
+    riskGuard: {
+      reportOutcome: async () => {
+        throw new Error("guard down");
+      },
+    },
+  });
+
+  const result = await enhancer.processSellerEvent({
+    type: "risk.triggered",
+    payload: { accountId: "acc-guard-fail", detail: "captcha storm" },
+  });
+  assert.equal(result.action, "alert_recorded");
+  assert.equal(result.guardReport.ok, false);
+  assert.equal(result.guardReport.error, "risk_guard_report_failed");
+
+  const alerts = await enhancer.listAlerts();
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].type, "risk_triggered");
+  assert.equal(alerts[0].accountId, "acc-guard-fail");
+
+  await notifyDone;
+  assert.equal(notified.type, "risk_triggered");
+  assert.equal(notified.accountId, "acc-guard-fail");
+});
+
 test("seller-adapter 无 pricingAgent 时透传内置 AI", async (t) => {
   const { store } = makeStore(t);
   const adapter = createSellerAdapter({ store });

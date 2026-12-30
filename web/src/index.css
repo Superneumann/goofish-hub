@@ -177,104 +177,112 @@
 
 /* ---------- 通用视觉原语 ---------- */
 
-.status-badge {
-  border-style: solid;
-  border-width: 1px;
-  font-weight: 600;
-}
+@layer components {
+  .status-badge {
+    border-style: solid;
+    border-width: 1px;
+    font-weight: 600;
+  }
 
-.status-badge--neutral {
-  background: var(--muted);
-  color: var(--muted-foreground);
-  border-color: var(--border);
-}
+  .status-badge--neutral {
+    background: var(--muted);
+    color: var(--muted-foreground);
+    border-color: var(--border);
+  }
 
-.status-badge--info {
-  background: var(--info-bg);
-  color: var(--info);
-  border-color: var(--info-border);
-}
+  .status-badge--info {
+    background: var(--info-bg);
+    color: var(--info);
+    border-color: var(--info-border);
+  }
 
-.status-badge--success {
-  background: var(--success-bg);
-  color: var(--success);
-  border-color: var(--success-border);
-}
+  .status-badge--success {
+    background: var(--success-bg);
+    color: var(--success);
+    border-color: var(--success-border);
+  }
 
-.status-badge--warning {
-  background: var(--warning-bg);
-  color: var(--warning);
-  border-color: var(--warning-border);
-}
+  .status-badge--warning {
+    background: var(--warning-bg);
+    color: var(--warning);
+    border-color: var(--warning-border);
+  }
 
-.status-badge--danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-  border-color: var(--danger-border);
-}
+  .status-badge--danger {
+    background: var(--danger-bg);
+    color: var(--danger);
+    border-color: var(--danger-border);
+  }
 
-.image-frame {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  overflow: hidden;
-  border-radius: var(--radius);
-  background: var(--image-bg);
-}
+  .image-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+    border-radius: var(--radius);
+    background: var(--image-bg);
+  }
 
-.image-frame--interactive {
-  cursor: zoom-in;
-}
+  .image-frame--interactive {
+    cursor: zoom-in;
+  }
 
-.image-frame--interactive:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
+  .image-frame--interactive:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 
-.image-frame__img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transition: transform 0.2s ease;
-}
+  .image-frame__img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.2s ease;
+  }
 
-.image-frame--interactive:hover .image-frame__img {
-  transform: scale(1.03);
-}
+  .image-frame--interactive:hover .image-frame__img {
+    transform: scale(1.03);
+  }
 
-.image-frame__empty {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  background: linear-gradient(135deg, #111827, #1e293b);
-  color: #94a3b8;
-  font-size: 12px;
-}
+  .image-frame__empty {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: linear-gradient(135deg, #111827, #1e293b);
+    color: #94a3b8;
+    font-size: 12px;
+  }
 
-/* 3px 语义色左竖线提示条 */
-.callout-accent {
-  padding: 8px 12px;
-  border-left: 3px solid var(--info);
-  border-radius: 0 8px 8px 0;
-  background: color-mix(in srgb, var(--info-bg) 75%, var(--card));
-  color: var(--info);
-  font-size: 13px;
-  line-height: 1.5;
-}
+  /* 3px 语义色左竖线提示条 */
+  .callout-accent {
+    padding: 8px 12px;
+    border-left: 3px solid var(--info);
+    border-radius: 0 8px 8px 0;
+    background: color-mix(in srgb, var(--info-bg) 75%, var(--card));
+    color: var(--info);
+    font-size: 13px;
+    line-height: 1.5;
+  }
 
-.callout-accent--warning {
-  border-left-color: var(--warning);
-  background: color-mix(in srgb, var(--warning-bg) 85%, var(--card));
-  color: var(--warning);
-}
+  .callout-accent--neutral {
+    border-left-color: var(--border);
+    background: color-mix(in srgb, var(--muted) 75%, var(--card));
+    color: var(--muted-foreground);
+  }
 
-.callout-accent--danger {
-  border-left-color: var(--danger);
-  background: color-mix(in srgb, var(--danger-bg) 75%, var(--card));
-  color: var(--danger);
+  .callout-accent--warning {
+    border-left-color: var(--warning);
+    background: color-mix(in srgb, var(--warning-bg) 85%, var(--card));
+    color: var(--warning);
+  }
+
+  .callout-accent--danger {
+    border-left-color: var(--danger);
+    background: color-mix(in srgb, var(--danger-bg) 75%, var(--card));
+    color: var(--danger);
+  }
 }

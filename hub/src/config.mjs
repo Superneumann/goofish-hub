@@ -145,6 +145,8 @@ export function loadHubConfig(env = process.env) {
       detailPerDay: readInteger(source, ["XY_GUARD_DETAIL_PER_DAY"], 80, { min: 1, max: 5000 }),
       listPerHour: readInteger(source, ["XY_GUARD_LIST_PER_HOUR"], 20, { min: 1, max: 500 }),
       maxIngestBatch: readInteger(source, ["XY_GUARD_MAX_INGEST_BATCH"], 200, { min: 1, max: 1000 }),
+      sellerEgressId: readString(source, ["XY_GUARD_SELLER_EGRESS_ID"], "egress-seller-default"),
+      monitorEgressId: readString(source, ["XY_GUARD_MONITOR_EGRESS_ID"], "egress-monitor-default"),
     },
   };
 }

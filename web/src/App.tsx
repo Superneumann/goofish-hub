@@ -40,12 +40,14 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { DraftsPanel } from "@/components/drafts-panel";
+import { GuardStatusBar } from "@/components/guard-status-bar";
 import { EventsPanel } from "@/components/events-panel";
 import { HandoffsPanel } from "@/components/handoffs-panel";
 import { OpsPanel } from "@/components/ops-panel";
 import { OverviewPanel } from "@/components/overview-panel";
 import { PricingPanel } from "@/components/pricing-panel";
 import {
+  type GuardOverviewResponse,
   type HandoffRecord,
   type HealthResponse,
   type HubEventRecord,
@@ -54,9 +56,11 @@ import {
   type OpsFollowupRecord,
   type PricingRule,
   type StatusResponse,
+  HubApiError,
   formatHubError,
   hubApi,
 } from "@/lib/api";
+import { normalizeEgressList } from "@/lib/guard-view";
 
 type NavKey = "overview" | "pricing" | "drafts" | "events" | "ops" | "handoffs";
 
@@ -74,6 +78,18 @@ export default function App() {
   const [loading, setLoading] = React.useState(true);
   const [hubOnline, setHubOnline] = React.useState(false);
   const [focusMode, setFocusMode] = React.useState(false);
+  const [guardOverview, setGuardOverview] = React.useState<GuardOverviewResponse | null>(null);
+  const [guardError, setGuardError] = React.useState<string | null>(null);
+  const [guardAuthError, setGuardAuthError] = React.useState<string | null>(null);
+  const [guardLastUpdatedAt, setGuardLastUpdatedAt] = React.useState<number | null>(null);
+  const [guardPollingPaused, setGuardPollingPaused] = React.useState(false);
+  const [guardRefreshing, setGuardRefreshing] = React.useState(false);
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
+  const refreshSeqRef = React.useRef(0);
+  const guardSeqRef = React.useRef(0);
+  const guardOverviewRef = React.useRef<GuardOverviewResponse | null>(null);
+  const cooldownZeroRef = React.useRef<Set<string>>(new Set());
+  guardOverviewRef.current = guardOverview;
 
   const [health, setHealth] = React.useState<HealthResponse | null>(null);
   const [status, setStatus] = React.useState<StatusResponse | null>(null);
@@ -91,9 +107,48 @@ export default function App() {
   const [tokenDraft, setTokenDraft] = React.useState("");
   const [tokenDialogOpen, setTokenDialogOpen] = React.useState(false);
 
+  const fetchGuardOnly = React.useCallback(async () => {
+    const seq = guardSeqRef.current + 1;
+    guardSeqRef.current = seq;
+    setGuardRefreshing(true);
+    try {
+      const guardRes = await hubApi.getGuardOverview();
+      if (guardSeqRef.current !== seq) return;
+      if (
+        guardRes?.guard &&
+        typeof guardRes.guard === "object" &&
+        guardRes.guard.global_guard &&
+        typeof guardRes.guard.global_guard === "object"
+      ) {
+        setGuardOverview(guardRes.guard);
+        setGuardError(null);
+        setGuardAuthError(null);
+        setGuardLastUpdatedAt(Date.now());
+      } else {
+        setGuardOverview(null);
+        setGuardError("响应结构异常");
+      }
+    } catch (error) {
+      if (guardSeqRef.current !== seq) return;
+      if (error instanceof HubApiError && (error.status === 401 || error.status === 403)) {
+        setGuardAuthError(formatHubError(error));
+        setGuardPollingPaused(true);
+      } else {
+        setGuardError(formatHubError(error));
+      }
+    } finally {
+      if (guardSeqRef.current === seq) {
+        setGuardRefreshing(false);
+      }
+    }
+  }, [agentToken]);
+
   const refreshAll = React.useCallback(
     async (silent = false) => {
+      const seq = refreshSeqRef.current + 1;
+      refreshSeqRef.current = seq;
       setLoading(true);
+      void fetchGuardOnly();
       try {
         const [
           healthRes,
@@ -117,6 +172,9 @@ export default function App() {
           hubApi.getHandoffs(),
         ]);
 
+        if (refreshSeqRef.current !== seq) {
+          return;
+        }
         setHubOnline(true);
         setHealth(healthRes);
         setStatus(statusRes);
@@ -130,9 +188,11 @@ export default function App() {
 
         try {
           const rulesRes = await hubApi.getPricingRules(agentToken);
+          if (refreshSeqRef.current !== seq) return;
           setRules(rulesRes.rules ?? []);
           setPricingAuthError(null);
         } catch (pricingError) {
+          if (refreshSeqRef.current !== seq) return;
           setRules([]);
           setPricingAuthError(formatHubError(pricingError));
         }
@@ -141,20 +201,95 @@ export default function App() {
           toast.success("已刷新中枢最新状态");
         }
       } catch (error) {
+        if (refreshSeqRef.current !== seq) {
+          return;
+        }
         setHubOnline(false);
         if (!silent) {
           toast.error(formatHubError(error));
         }
       } finally {
-        setLoading(false);
+        if (refreshSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     },
-    [agentToken],
+    [agentToken, fetchGuardOnly],
   );
 
   React.useEffect(() => {
     void refreshAll(true);
   }, [refreshAll]);
+
+  React.useEffect(() => {
+    setGuardPollingPaused(false);
+    cooldownZeroRef.current.clear();
+  }, [agentToken]);
+
+  React.useEffect(() => {
+    if (guardPollingPaused) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchGuardOnly();
+      }
+    }, 15000);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void fetchGuardOnly();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [fetchGuardOnly, guardPollingPaused]);
+
+  React.useEffect(() => {
+    const tick = () => {
+      const now = Date.now();
+      setNowMs(now);
+      const guard = guardOverviewRef.current;
+      if (!guard) return;
+      const entries = normalizeEgressList(
+        guard.egress_ledger as unknown as Parameters<typeof normalizeEgressList>[0],
+      );
+      const activeKeys = new Set<string>();
+      let triggered = false;
+      for (const entry of entries) {
+        const cooldownUntil = entry.cooldown_until;
+        if (typeof cooldownUntil !== "number" || cooldownUntil <= 0) continue;
+        const key = `${entry.egress_id}:${cooldownUntil}`;
+        activeKeys.add(key);
+        if (now >= cooldownUntil && !cooldownZeroRef.current.has(key)) {
+          cooldownZeroRef.current.add(key);
+          triggered = true;
+        }
+      }
+      if (triggered) {
+        void fetchGuardOnly();
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchGuardOnly]);
+
+  const handleJumpToEgress = React.useCallback((egressId: string) => {
+    setActiveNav("overview");
+    window.setTimeout(() => {
+      const targetId = `guard-egress-row-${egressId}`;
+      const target = document.getElementById(targetId);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      if (window.location.hash !== `#${targetId}`) {
+        window.location.hash = `#${targetId}`;
+      }
+    }, 60);
+  }, []);
 
   React.useEffect(() => {
     if (!focusMode) {
@@ -275,6 +410,25 @@ export default function App() {
         ) : null}
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-5">
+          {focusMode ? null : (
+            <div className="mb-4">
+              <GuardStatusBar
+                guard={guardOverview}
+                guardError={guardError}
+                guardAuthError={guardAuthError}
+                lastUpdatedAt={guardLastUpdatedAt}
+                refreshing={guardRefreshing}
+                agentToken={agentToken}
+                nowMs={nowMs}
+                onRefresh={() => refreshAll(true)}
+                onJumpToEgress={handleJumpToEgress}
+                onOpenTokenDialog={() => {
+                  setTokenDraft(agentToken);
+                  setTokenDialogOpen(true);
+                }}
+              />
+            </div>
+          )}
           {activeNav === "overview" ? (
             <OverviewPanel
               health={health}
@@ -285,6 +439,11 @@ export default function App() {
               alertCount={alerts.length}
               loading={loading}
               onNavigate={(tab) => setActiveNav(tab as NavKey)}
+              guard={guardOverview}
+              nowMs={nowMs}
+              agentToken={agentToken}
+              guardRefreshing={guardRefreshing}
+              onRefreshGuard={fetchGuardOnly}
             />
           ) : null}
 
@@ -331,7 +490,7 @@ export default function App() {
           <DialogHeader>
             <DialogTitle>配置页面会话 Token（仅内存态）</DialogTitle>
             <DialogDescription>
-              如果本机 Hub 配置了 XIANYU_HUB_AGENT_TOKEN，议价规则读写接口需要携带该 Bearer Token。此值仅保留在当前浏览器标签页内存中，不写入 localStorage 或文件。
+              如果本机 Hub 配置了 XIANYU_HUB_AGENT_TOKEN，议价规则读写、草稿写操作、交接写入、全局急停与人工复位均需携带该 Bearer Token。此值仅保留在当前浏览器标签页内存中，不写入 localStorage 或文件。
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveToken} className="space-y-3">

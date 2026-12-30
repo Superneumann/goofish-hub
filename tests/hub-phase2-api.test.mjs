@@ -838,3 +838,106 @@ test("listing-draft-service 租约围栏阻止过期 publishing 任务覆盖新�
   assert.equal(finalDraft.status, "published");
   assert.equal(finalDraft.publishResult.itemId, "new-retry-ok");
 });
+
+test("listing-draft-service checkPermit 冷却拦截抛 429 且草稿保持原状态", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  const permitCalls = [];
+  const publishCalls = [];
+  const service = createListingDraftService({
+    store,
+    listingAdapter: {
+      publishItem: async (draft) => {
+        publishCalls.push(draft.draftId);
+        return { ok: true, data: { itemId: "should-not-publish" } };
+      },
+    },
+    riskGuard: {
+      checkPermit: async (input) => {
+        permitCalls.push(input);
+        return { allowed: false, reason: "COOLDOWN_ACTIVE", retry_after_sec: 3600 };
+      },
+    },
+  });
+
+  const draft = await service.createDraft({ title: "冷却拦截草稿", price: 15 });
+  await assert.rejects(service.confirmAndPublish(draft.draftId, { confirmed: true }), (error) => {
+    assert.equal(error.statusCode, 429);
+    assert.equal(error.code, "RISK_GUARD_BLOCKED");
+    assert.equal(error.reason, "COOLDOWN_ACTIVE");
+    assert.equal(error.retryAfterSec, 3600);
+    return true;
+  });
+
+  assert.equal(permitCalls.length, 1);
+  assert.equal(permitCalls[0].egressId, "egress-seller-default");
+  assert.equal(permitCalls[0].action, "detail");
+  assert.equal(publishCalls.length, 0);
+  const after = await service.getDraft(draft.draftId);
+  assert.equal(after.status, "draft");
+});
+
+test("listing-draft-service checkPermit 抛异常时 fail-closed 抛 503 且不发布", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  const publishCalls = [];
+  const service = createListingDraftService({
+    store,
+    listingAdapter: {
+      publishItem: async (draft) => {
+        publishCalls.push(draft.draftId);
+        return { ok: true, data: { itemId: "should-not-publish" } };
+      },
+    },
+    riskGuard: {
+      checkPermit: async () => {
+        throw new Error("guard unavailable");
+      },
+    },
+  });
+
+  const draft = await service.createDraft({ title: "风控不可用草稿", price: 16 });
+  await assert.rejects(service.confirmAndPublish(draft.draftId, { confirmed: true }), (error) => {
+    assert.equal(error.statusCode, 503);
+    assert.equal(error.code, "RISK_GUARD_UNAVAILABLE");
+    return true;
+  });
+
+  assert.equal(publishCalls.length, 0);
+  const after = await service.getDraft(draft.draftId);
+  assert.equal(after.status, "draft");
+});
+
+test("listing-draft-service checkPermit 放行时正常完成发布流程", async (t) => {
+  const dir = createTempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createJsonStore(dir);
+  const permitCalls = [];
+  const publishCalls = [];
+  const service = createListingDraftService({
+    store,
+    listingAdapter: {
+      publishItem: async (draft) => {
+        publishCalls.push(draft.draftId);
+        return { ok: true, data: { itemId: "item-guard-allowed" } };
+      },
+    },
+    riskGuard: {
+      checkPermit: async (input) => {
+        permitCalls.push(input);
+        return { allowed: true };
+      },
+    },
+  });
+
+  const draft = await service.createDraft({ title: "风控放行草稿", price: 17 });
+  const published = await service.confirmAndPublish(draft.draftId, { confirmed: true });
+  assert.equal(published.status, "published");
+  assert.equal(published.publishResult.itemId, "item-guard-allowed");
+  assert.equal(permitCalls.length, 1);
+  assert.equal(permitCalls[0].egressId, "egress-seller-default");
+  assert.equal(permitCalls[0].action, "detail");
+  assert.equal(publishCalls.length, 1);
+});
