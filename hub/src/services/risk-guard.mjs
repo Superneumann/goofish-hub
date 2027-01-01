@@ -6,6 +6,7 @@ const STATE_NAMESPACE = "risk_guard";
 const EGRESS_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const COOLDOWN_HISTORY_MS = 7 * DAY_MS;
 const MAX_RECENT_EVENTS = 50;
 const MAX_EVENT_LOG = 500;
 const PROTECTED_NEVER_RESTART = ["ydisks_seller_engine"];
@@ -113,7 +114,7 @@ function normalizeIp(ip) {
   if (trimmed.includes(":")) {
     const expanded = expandIpv6(trimmed);
     if (!expanded) {
-      return trimmed;
+      return "";
     }
     if (
       expanded.slice(0, 5).every((group) => group === "0") &&
@@ -126,7 +127,7 @@ function normalizeIp(ip) {
     return expanded.join(":");
   }
   const octets = parseIpv4(trimmed);
-  return octets ? octets.join(".") : trimmed;
+  return octets ? octets.join(".") : "";
 }
 
 export function computePausedScopes(state) {
@@ -240,9 +241,12 @@ function createEgressEntry(egressId) {
     public_ip_hash: null,
     backoff: { level: 0, last_risk_at: null, last_cooldown_until: null },
     timestamps: { detail: [], list: [] },
+    pending_leases: {},
+    cooldown_history: [],
     counters: { window_1h: emptyCounters(), window_24h: emptyCounters() },
     event_log: [],
     meta: {},
+    last_probed_at: null,
     updated_at: null,
   };
 }
@@ -251,6 +255,7 @@ export function createRiskGuardService({
   store,
   config = {},
   dataDir,
+  trendsService = null,
   nowImpl = () => Date.now(),
   randomImpl = () => Math.random(),
 } = {}) {
@@ -267,9 +272,12 @@ export function createRiskGuardService({
     ? guardConfig.ipHashSalt
     : "";
   const policy = {
-    detail_per_hour: toFiniteNumber(guardConfig.detailPerHour) || 25,
-    detail_per_day: toFiniteNumber(guardConfig.detailPerDay) || 80,
+    detail_per_hour: toFiniteNumber(guardConfig.detailPerHour) || 15,
+    detail_per_day: toFiniteNumber(guardConfig.detailPerDay) || 45,
     list_per_hour: toFiniteNumber(guardConfig.listPerHour) || 20,
+    list_per_day: toFiniteNumber(guardConfig.listPerDay) || 120,
+    probe_ttl_sec: toFiniteNumber(guardConfig.probeTtlSec) || 300,
+    lease_ttl_ms: toFiniteNumber(guardConfig.leaseTtlMs) || 600000,
     max_ingest_batch: toFiniteNumber(guardConfig.maxIngestBatch) || 200,
   };
   const resolvedDataDir = isNonEmptyString(dataDir) ? path.resolve(dataDir) : null;
@@ -315,7 +323,7 @@ export function createRiskGuardService({
       return base;
     }
     const state = { ...base, ...raw };
-    state.policy = { ...base.policy, ...(raw.policy && typeof raw.policy === "object" ? raw.policy : {}) };
+    state.policy = { ...policy };
     state.global_guard = {
       ...base.global_guard,
       ...(raw.global_guard && typeof raw.global_guard === "object" ? raw.global_guard : {}),
@@ -325,10 +333,18 @@ export function createRiskGuardService({
       ...base.host_network,
       ...(raw.host_network && typeof raw.host_network === "object" ? raw.host_network : {}),
     };
-    state.egress_ledger =
+    const rawLedger =
       raw.egress_ledger && typeof raw.egress_ledger === "object" && !Array.isArray(raw.egress_ledger)
         ? raw.egress_ledger
         : {};
+    const filteredLedger = {};
+    for (const [key, value] of Object.entries(rawLedger)) {
+      if (FORBIDDEN_EGRESS_KEYS.has(key)) {
+        continue;
+      }
+      filteredLedger[key] = value;
+    }
+    state.egress_ledger = filteredLedger;
     state.recent_events = Array.isArray(raw.recent_events) ? raw.recent_events : [];
     return state;
   }
@@ -371,6 +387,15 @@ export function createRiskGuardService({
     if (!Array.isArray(entry.event_log)) {
       entry.event_log = [];
     }
+    if (!entry.pending_leases || typeof entry.pending_leases !== "object" || Array.isArray(entry.pending_leases)) {
+      entry.pending_leases = {};
+    }
+    if (!Array.isArray(entry.cooldown_history)) {
+      entry.cooldown_history = [];
+    }
+    if (typeof entry.last_probed_at !== "string") {
+      entry.last_probed_at = null;
+    }
     if (!entry.meta || typeof entry.meta !== "object" || Array.isArray(entry.meta)) {
       entry.meta = {};
     }
@@ -402,10 +427,47 @@ export function createRiskGuardService({
     const log = entry.event_log.filter((ev) => ev && Number.isFinite(ev.ts) && ev.ts > dayCutoff);
     entry.event_log = log.slice(Math.max(log.length - MAX_EVENT_LOG, 0));
 
+    const pending = entry.pending_leases && typeof entry.pending_leases === "object" ? entry.pending_leases : {};
+    for (const leaseId of Object.keys(pending)) {
+      const lease = pending[leaseId];
+      if (!lease || !Number.isFinite(lease.expires_at) || lease.expires_at <= now) {
+        delete pending[leaseId];
+      }
+    }
+    entry.pending_leases = pending;
+
+    const historyCutoff = now - COOLDOWN_HISTORY_MS;
+    entry.cooldown_history = (Array.isArray(entry.cooldown_history) ? entry.cooldown_history : []).filter(
+      (rec) => {
+        if (!rec || !Number.isFinite(rec.from)) {
+          return false;
+        }
+        const end = Number.isFinite(rec.to) ? rec.to : rec.from;
+        return Math.max(rec.from, end) > historyCutoff;
+      },
+    );
+
+    const pendingList = Object.values(pending);
+    const pendingDetailHour = pendingList.filter(
+      (lease) => lease.action !== "list" && Number.isFinite(lease.ts) && lease.ts > hourCutoff,
+    ).length;
+    const pendingDetailDay = pendingList.filter(
+      (lease) => lease.action !== "list" && Number.isFinite(lease.ts) && lease.ts > dayCutoff,
+    ).length;
+    const pendingListHour = pendingList.filter(
+      (lease) => lease.action === "list" && Number.isFinite(lease.ts) && lease.ts > hourCutoff,
+    ).length;
+    const pendingListDay = pendingList.filter(
+      (lease) => lease.action === "list" && Number.isFinite(lease.ts) && lease.ts > dayCutoff,
+    ).length;
+
     const windowCounters = (cutoff) => {
       const counters = emptyCounters();
       for (const ev of entry.event_log) {
         if (!Number.isFinite(ev.ts) || ev.ts <= cutoff) {
+          continue;
+        }
+        if (ev.outcome === "cancel" || ev.cancelled === true) {
           continue;
         }
         if (ev.outcome === "success") {
@@ -431,9 +493,10 @@ export function createRiskGuardService({
       window_24h: windowCounters(dayCutoff),
     };
     return {
-      detailHour: detail.filter((ts) => ts > hourCutoff).length,
-      detailDay: detail.length,
-      listHour: list.filter((ts) => ts > hourCutoff).length,
+      detailHour: detail.filter((ts) => ts > hourCutoff).length + pendingDetailHour,
+      detailDay: detail.length + pendingDetailDay,
+      listHour: list.filter((ts) => ts > hourCutoff).length + pendingListHour,
+      listDay: list.length + pendingListDay,
     };
   }
 
@@ -500,6 +563,7 @@ export function createRiskGuardService({
         last_cooldown_until: entry.backoff?.last_cooldown_until ?? null,
       },
       counters: entry.counters,
+      pending_leases_count: Object.keys(entry.pending_leases || {}).length,
       meta: entry.meta,
       updated_at: entry.updated_at,
     };
@@ -560,8 +624,8 @@ export function createRiskGuardService({
         const next = normalizeState(raw);
         const salt = ensureSalt(next);
         const now = nowMs();
-        const hasIp = isNonEmptyString(publicIp);
-        const probeOk = Boolean(ok) && hasIp;
+        const hasIp = normalizeIp(publicIp) !== "";
+        const probeOk = Boolean(ok) && normalizeIp(publicIp) !== "";
         const newHostHash = hasIp ? hashIp(publicIp, salt) : null;
         next.host_network = {
           direct_public_ip_masked: hasIp ? maskIp(publicIp) : "unknown",
@@ -633,16 +697,32 @@ export function createRiskGuardService({
         const salt = ensureSalt(next);
         const now = nowMs();
         const entry = ensureEgress(next, egressId);
-        const probeOk = Boolean(ok) && isNonEmptyString(publicIp);
-        const ipHash = isNonEmptyString(publicIp) ? hashIp(publicIp, salt) : null;
+        const hasValidIp = normalizeIp(publicIp) !== "";
+        const probeOk = Boolean(ok) && normalizeIp(publicIp) !== "";
+        const ipHash = hasValidIp ? hashIp(publicIp, salt) : null;
         const hostProbeOk = next.host_network.probe_ok === true;
         const hostHash = next.host_network.direct_public_ip_hash;
         const requiresIsolation = entry.requires_ip_isolation !== false;
         const overlapsHost = Boolean(ipHash && hostHash && ipHash === hostHash);
 
-        entry.public_ip_masked = isNonEmptyString(publicIp) ? maskIp(publicIp) : "unknown";
+        entry.public_ip_masked = hasValidIp ? maskIp(publicIp) : "unknown";
         entry.public_ip_hash = ipHash;
-        entry.meta = meta && typeof meta === "object" && !Array.isArray(meta) ? { ...meta } : {};
+        entry.last_probed_at = new Date(now).toISOString();
+        let safeMeta = {};
+        if (meta && typeof meta === "object" && !Array.isArray(meta)) {
+          let serialized = null;
+          try {
+            serialized = JSON.stringify(meta);
+          } catch (error) {
+            serialized = null;
+          }
+          if (typeof serialized === "string" && serialized.length <= 4096) {
+            safeMeta = { ...meta };
+          } else {
+            safeMeta = { truncated: true };
+          }
+        }
+        entry.meta = safeMeta;
         entry.updated_at = new Date(now).toISOString();
 
         const markFailClosed = () => {
@@ -695,25 +775,32 @@ export function createRiskGuardService({
     return sanitizeEgress(state.egress_ledger[egressId]);
   }
 
-  async function checkPermit({ egressId, action = "detail" } = {}) {
-    requireEgressId(egressId);
-    const normalizedAction = action === "list" ? "list" : "detail";
-    const raw = await store.readState(STATE_NAMESPACE, initialState());
-    const state = structuredClone(normalizeState(raw));
-    const now = nowMs();
-    for (const entry of Object.values(state.egress_ledger)) {
-      if (entry && typeof entry === "object") {
-        trimEgressWindows(entry, now);
-      }
+  function isProbeFresh(state, entry, now) {
+    if (entry.requires_ip_isolation === false) {
+      return true;
     }
-    recomputeGlobalState(state);
+    const host = state.host_network || {};
+    if (host.probe_ok !== true) {
+      return false;
+    }
+    if (typeof host.last_probed_at !== "string" || typeof entry.last_probed_at !== "string") {
+      return false;
+    }
+    const hostTs = Date.parse(host.last_probed_at);
+    const egressTs = Date.parse(entry.last_probed_at);
+    if (!Number.isFinite(hostTs) || !Number.isFinite(egressTs)) {
+      return false;
+    }
+    const ttlMs = (toFiniteNumber(state.policy.probe_ttl_sec) || 300) * 1000;
+    const hostAge = now - hostTs;
+    const egressAge = now - egressTs;
+    return hostAge >= -5000 && hostAge <= ttlMs && egressAge >= -5000 && egressAge <= ttlMs;
+  }
+
+  function evaluatePermit(state, egressId, entry, normalizedAction, now) {
     if (state.global_guard.kill_switch) {
       return { allowed: false, reason: "GLOBAL_KILL_SWITCH", retry_after_sec: 3600 };
     }
-    const entry =
-      !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(state.egress_ledger, egressId)
-        ? state.egress_ledger[egressId]
-        : null;
     if (
       !entry ||
       entry.health_status === "FAIL_CLOSED" ||
@@ -724,6 +811,9 @@ export function createRiskGuardService({
         reason: "EGRESS_FAIL_CLOSED_OR_UNISOLATED",
         retry_after_sec: 600,
       };
+    }
+    if (!isProbeFresh(state, entry, now)) {
+      return { allowed: false, reason: "PROBE_STALE_OR_MISSING", retry_after_sec: 60 };
     }
     if (entry.health_status === "OPEN_MANUAL" || entry.requires_manual_ack === true) {
       return { allowed: false, reason: "OPEN_MANUAL_ACK_REQUIRED", retry_after_sec: 86400 };
@@ -739,6 +829,8 @@ export function createRiskGuardService({
     if (normalizedAction === "list") {
       if (counts.listHour >= policyNow.list_per_hour) {
         reason = "LIST_HOURLY_QUOTA_EXCEEDED";
+      } else if (counts.listDay >= policyNow.list_per_day) {
+        reason = "LIST_DAILY_QUOTA_EXCEEDED";
       }
     } else {
       if (counts.detailHour >= policyNow.detail_per_hour) {
@@ -750,15 +842,107 @@ export function createRiskGuardService({
     if (reason) {
       return { allowed: false, reason, retry_after_sec: 600 };
     }
-    const remainingDetailToday = Math.max(0, policyNow.detail_per_day - counts.detailDay);
     return {
       allowed: true,
-      suggested_delay_ms: buildPermitDelay(),
-      remaining_detail_today: remainingDetailToday,
+      counts,
+      remainingDetailToday: Math.max(0, policyNow.detail_per_day - counts.detailDay),
     };
   }
 
-  async function reportOutcome({ egressId, source = "unknown", action = "detail", outcome = "success", riskCode = null } = {}) {
+  async function checkPermit({ egressId, action = "detail", reserve = false } = {}) {
+    requireEgressId(egressId);
+    const normalizedAction = action === "list" ? "list" : "detail";
+    const doReserve = reserve === true;
+
+    if (!doReserve) {
+      const raw = await store.readState(STATE_NAMESPACE, initialState());
+      const state = structuredClone(normalizeState(raw));
+      const now = nowMs();
+      for (const entry of Object.values(state.egress_ledger)) {
+        if (entry && typeof entry === "object") {
+          trimEgressWindows(entry, now);
+        }
+      }
+      recomputeGlobalState(state);
+      const entry =
+        !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(state.egress_ledger, egressId)
+          ? state.egress_ledger[egressId]
+          : null;
+      const verdict = evaluatePermit(state, egressId, entry, normalizedAction, now);
+      if (!verdict.allowed) {
+        return verdict;
+      }
+      return {
+        allowed: true,
+        suggested_delay_ms: buildPermitDelay(),
+        remaining_detail_today: verdict.remainingDetailToday,
+      };
+    }
+
+    let result = null;
+    await store.updateState(
+      STATE_NAMESPACE,
+      (raw) => {
+        const next = normalizeState(raw);
+        ensureSalt(next);
+        const now = nowMs();
+        for (const item of Object.values(next.egress_ledger)) {
+          if (item && typeof item === "object") {
+            trimEgressWindows(item, now);
+          }
+        }
+        recomputeGlobalState(next);
+        const entry =
+          !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(next.egress_ledger, egressId)
+            ? ensureEgress(next, egressId)
+            : null;
+        const verdict = evaluatePermit(next, egressId, entry, normalizedAction, now);
+        if (!verdict.allowed) {
+          result = verdict;
+          return next;
+        }
+        const leaseId = `lease-${crypto.randomBytes(12).toString("hex")}`;
+        const leaseTtlMs = toFiniteNumber(next.policy.lease_ttl_ms) || 600000;
+        if (!entry.pending_leases || typeof entry.pending_leases !== "object") {
+          entry.pending_leases = {};
+        }
+        entry.pending_leases[leaseId] = {
+          action: normalizedAction,
+          ts: now,
+          expires_at: now + leaseTtlMs,
+        };
+        const reservedIncrement = normalizedAction === "detail" ? 1 : 0;
+        const remainingAfter = Math.max(
+          0,
+          next.policy.detail_per_day - (verdict.counts.detailDay + reservedIncrement),
+        );
+        entry.updated_at = new Date(now).toISOString();
+        next.updated_at = new Date(now).toISOString();
+        result = {
+          allowed: true,
+          lease_id: leaseId,
+          suggested_delay_ms: buildPermitDelay(),
+          remaining_detail_today: remainingAfter,
+        };
+        return next;
+      },
+      initialState(),
+    );
+    return result;
+  }
+
+  function closeCooldownHistory(entry, now) {
+    if (!Array.isArray(entry.cooldown_history)) {
+      entry.cooldown_history = [];
+    }
+    for (const rec of entry.cooldown_history) {
+      if (rec && Number.isFinite(rec.to) && rec.to > now) {
+        rec.to = now;
+      }
+    }
+  }
+
+  async function reportOutcome({ egressId, source = "unknown", action = "detail", outcome = "success", riskCode = null, leaseId = null } = {}) {
     requireEgressId(egressId);
     const normalizedAction = action === "list" ? "list" : "detail";
     const normalizedOutcome = typeof outcome === "string" && outcome !== "" ? outcome : "success";
@@ -771,9 +955,42 @@ export function createRiskGuardService({
         const entry = ensureEgress(next, egressId);
         trimEgressWindows(entry, now);
 
+        const hasHardRiskCode = RISK_CODE_RE.test(String(riskCode || ""));
+        if (normalizedOutcome === "cancel" && !hasHardRiskCode) {
+          if (isNonEmptyString(leaseId) && hasOwn(entry.pending_leases, leaseId)) {
+            delete entry.pending_leases[leaseId];
+          }
+          entry.event_log.push({
+            ts: now,
+            action: normalizedAction,
+            outcome: "cancel",
+            cancelled: true,
+            risk_hit: false,
+            source: String(source || "unknown").slice(0, 64),
+          });
+          if (entry.event_log.length > MAX_EVENT_LOG) {
+            entry.event_log = entry.event_log.slice(entry.event_log.length - MAX_EVENT_LOG);
+          }
+          entry.updated_at = new Date(now).toISOString();
+          pushRecentEvent(next, now, {
+            type: "OUTCOME",
+            egress_id: egressId,
+            source: String(source || "unknown").slice(0, 64),
+            action: normalizedAction,
+            outcome: "cancel",
+            risk_hit: false,
+          });
+          recomputeGlobalState(next);
+          next.updated_at = new Date(now).toISOString();
+          return next;
+        }
+
         const isRisk =
           normalizedOutcome === "risk_hit" || RISK_CODE_RE.test(String(riskCode || ""));
 
+        if (isNonEmptyString(leaseId) && hasOwn(entry.pending_leases, leaseId)) {
+          delete entry.pending_leases[leaseId];
+        }
         const bucket = normalizedAction === "list" ? entry.timestamps.list : entry.timestamps.detail;
         bucket.push(now);
         entry.event_log.push({
@@ -803,6 +1020,13 @@ export function createRiskGuardService({
             entry.backoff.last_cooldown_until = entry.cooldown_until;
             entry.health_status = "COOLDOWN";
           }
+          closeCooldownHistory(entry, now);
+          entry.cooldown_history.push({
+            from: now,
+            to: entry.cooldown_until ?? now + DAY_MS,
+            level: entry.backoff.level,
+            risk_code: riskCode ? String(riskCode).slice(0, 64) : null,
+          });
           pushRecentEvent(next, now, {
             type: "RISK_HIT",
             egress_id: egressId,
@@ -832,6 +1056,7 @@ export function createRiskGuardService({
               if (isolationSatisfied) {
                 entry.health_status = "HEALTHY";
               }
+              closeCooldownHistory(entry, now);
             }
           }
         }
@@ -890,6 +1115,7 @@ export function createRiskGuardService({
         ensureSalt(next);
         const now = nowMs();
         const entry = ensureEgress(next, egressId);
+        closeCooldownHistory(entry, now);
         entry.backoff = { level: 0, last_risk_at: null, last_cooldown_until: null };
         entry.requires_manual_ack = false;
         entry.cooldown_until = null;
@@ -947,7 +1173,10 @@ export function createRiskGuardService({
       if (itemId === "" || itemId.length > 64) {
         continue;
       }
-      const tsValue = Number.isFinite(item.ts) ? item.ts : now;
+      const minTs = Date.UTC(2020, 0, 1);
+      const maxTs = now + 86400_000;
+      const tsValue =
+        Number.isFinite(item.ts) && item.ts >= minTs && item.ts <= maxTs ? item.ts : now;
       records.push({
         ts: tsValue,
         source: batchSource,
@@ -956,9 +1185,31 @@ export function createRiskGuardService({
         title: truncateString(typeof item.title === "string" ? item.title : "", 80),
         price: toOptionalFiniteNumber(item.price),
         wantCnt: toOptionalFiniteNumber(item.wantCnt),
+        wantRaw: typeof item.wantRaw === "string" ? truncateString(item.wantRaw, 64) : null,
+        approx_capped: Boolean(item.approx_capped),
         browseCnt: toOptionalFiniteNumber(item.browseCnt),
         status: truncateString(typeof item.status === "string" ? item.status : "", 32),
+        publish_or_polish_ts: toOptionalFiniteNumber(item.publish_or_polish_ts),
       });
+    }
+
+    if (
+      trendsService &&
+      typeof trendsService === "object" &&
+      typeof trendsService.ingestSnapshots === "function"
+    ) {
+      const cooldownWindows = await getCooldownWindows(batchEgress);
+      const res = await trendsService.ingestSnapshots({
+        egressId: batchEgress,
+        source: batchSource,
+        action: "list",
+        items: records,
+        cooldownWindows,
+        nowMs: now,
+      });
+      const written = Number(res && res.written) || 0;
+      const deduped = Number(res && res.deduped) || 0;
+      return { ingested: written + deduped, written, deduped };
     }
 
     if (records.length > 0 && resolvedDataDir) {
@@ -972,6 +1223,61 @@ export function createRiskGuardService({
     return { ingested: records.length };
   }
 
+  async function extendLease({ egressId, leaseId, extendMs, nowMs: nowOverride } = {}) {
+    requireEgressId(egressId);
+    if (!isNonEmptyString(leaseId)) {
+      throw httpError("invalid leaseId", 400);
+    }
+    let result = { ok: true, extended: false, expires_at: null };
+    await store.updateState(
+      STATE_NAMESPACE,
+      (raw) => {
+        const next = normalizeState(raw);
+        const now = Number.isFinite(nowOverride) ? nowOverride : nowMs();
+        if (FORBIDDEN_EGRESS_KEYS.has(egressId) || !hasOwn(next.egress_ledger, egressId)) {
+          result = { ok: true, extended: false, expires_at: null };
+          return next;
+        }
+        const entry = ensureEgress(next, egressId);
+        const lease =
+          entry.pending_leases && hasOwn(entry.pending_leases, leaseId)
+            ? entry.pending_leases[leaseId]
+            : null;
+        if (!lease || typeof lease !== "object") {
+          result = { ok: true, extended: false, expires_at: null };
+          return next;
+        }
+        const previousExpires = Number.isFinite(lease.expires_at) ? lease.expires_at : now;
+        const clampedExtend = Math.max(0, Math.min(toFiniteNumber(extendMs), 3600_000));
+        lease.expires_at = Math.max(previousExpires, now + clampedExtend);
+        entry.updated_at = new Date(now).toISOString();
+        next.updated_at = new Date(now).toISOString();
+        result = { ok: true, extended: true, expires_at: lease.expires_at };
+        return next;
+      },
+      initialState(),
+    );
+    return result;
+  }
+
+  async function getCooldownWindows(egressId) {
+    requireEgressId(egressId);
+    const raw = await store.readState(STATE_NAMESPACE, initialState());
+    const state = structuredClone(normalizeState(raw));
+    const now = nowMs();
+    const entry =
+      !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(state.egress_ledger, egressId)
+        ? state.egress_ledger[egressId]
+        : null;
+    if (!entry || typeof entry !== "object") {
+      return [];
+    }
+    trimEgressWindows(entry, now);
+    return (Array.isArray(entry.cooldown_history) ? entry.cooldown_history : [])
+      .filter((rec) => rec && Number.isFinite(rec.from) && Number.isFinite(rec.to))
+      .map((rec) => ({ from: rec.from, to: rec.to }));
+  }
+
   return {
     getOverview,
     updateHostProbe,
@@ -981,6 +1287,8 @@ export function createRiskGuardService({
     setKillSwitch,
     ackManualReset,
     recordPassiveSnapshots,
+    extendLease,
+    getCooldownWindows,
     _recomputeGlobalState: (state) => recomputeGlobalState(normalizeState(state)),
   };
 }

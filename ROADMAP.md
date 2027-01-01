@@ -21,6 +21,8 @@
 
 ## 最近完成
 
+- 2027-01-01 15:43（记录人：Antigravity）：完成 `xianyu-hub v3.1` 集成与异构审计 P1 收口（`docs/plans/2026-12-31-xianyu-hub-v31-integration.md`、`docs/plans/2027-01-01-audit-p1-remediation.md` 均 13/13 已完成）-- 在既有 `hub/src/services/risk-guard.mjs` 单真源增量增强（`15/45/20/120/300s`、租约预占与 `extendLease`、非法 IP fail-closed、危险键过滤与 `meta` 上限）；落位 `trends.mjs`、`task-queue.mjs`（异步串行锁 + 双侧租约同步 + `expired` 复位门禁）、`probe-daemon.mjs`（loopback 与整数严校验 + 四阶段隔离）、`server.mjs`（Host 白名单 + 强 Token + 来源锁定 + `/api/worker/reset` + 启动依赖校验与 `start()` 重入守卫）、`extension-worker/` 双模 MV3 扩展与 `web/` 趋势榜单 / Worker 面板（竞态序号、安全时间格式、急停目标冻结）。
+
 - 2026-12-28 22:20（记录人：Antigravity）：按 `ui-starter` 审美规范完成 `web/` 控制台全量重构（`docs/plans/2026-12-28-web-design-spec-refactor.md` 9/9）-- 同步 `#f4f6fa` 冷灰画布、`#4d5ce5` 主色、四态软底语义色与 `--image-bg` 暗色看图画布及 `<StatusBadge />` / `<ImageFrame />` 原语；全部业务面板清除零散硬编码色值，草稿箱新增自适应网格/列表双视图与大图预览弹窗，主骨架收敛侧栏至 `224px` 并支持 `Escape` 退出的全屏专注模式，新增 `tests/web-design-spec.test.mjs` 规范校验测试。
 
 - 2026-12-26 12:05（记录人：Antigravity）：完成离线收口三连落地 -- ① 工程开箱：新增零依赖 `hub/src/env.mjs`、更新 `start-hub.ps1` / `start-solver.ps1` 自动加载 `.env`，新增 `scripts/doctor.mjs` 与 `runtime/native/doctor.ps1` 只读体检脚本，预制虚拟资料议价与评价模板及 5 分钟上线核对清单；② 正式文档与纳管：新增 `CHANGELOG.md` 与现行正式架构 `docs/architecture/xianyu-hub-architecture.md`，更新 `workstation` 预设并登记 `xianyu` 与 `ossReview`；③ 本地控制台：基于 `ui-starter` 初始化 `web/`（运行总览、阶梯议价、上架草稿箱与 Dry-Run 预览、实时事件流、运营告警与评价台账、跨项目交接）并由 `hub/src/server.mjs` 同源托管于 `127.0.0.1:18780`。
@@ -35,6 +37,8 @@
 - 2026-12-20 13:35（记录人：Antigravity）：完成 11 个闲鱼开源项目调研台账与中枢架构方案草案落盘。
 
 ## 最近验证
+
+- 2027-01-01 12:41（记录人：Antigravity）：Node 全量回归 `231/231` 通过，最终 fail-closed 收口后 4 组定向回归 `73/73` 通过（`hub-risk-guard` 29/29、`hub-worker-trends-e2e` 20/20、`extension-worker-parser` 7/7 含真实 `sw.js` 沙箱加载、`hub-trends-queue` 17/17 含 `runOnce` 四阶段隔离）；`python -m unittest tests/test_guard_client.py` `12/12` 通过；`npm --prefix web run typecheck && npm --prefix web run build` 通过（`8.65s`）；`node scripts/doctor.mjs --no-probe` 通过（`ok=11 info=2 warn=0 error=0`）；完成 `foxtoken-gpt/gpt-6.1-sol` 异构源码审计（14/14）与 `--verify-fix` 复审（核心 `server.mjs` / `index.mjs` / `App.tsx` / `guard-status-bar.tsx` 切片 `PASS`，其余 4 处边界缺陷已补齐并配回归，未再重跑第 4 轮复审）。
 
 - 2026-12-28 22:20（记录人：Antigravity）：Node 全量 7 套测试 `88/88` 通过（含 `tests/web-design-spec.test.mjs` 4/4）；`uv --project solver run pytest solver/tests/test_solver.py` `38/38` 通过；`npm --prefix web run typecheck && npm --prefix web run build` 通过；Playwright + 系统 Edge 无头加载真实 `hub/` 托管页面完成总览、草稿箱网格、全屏专注模式及 `Escape` 退出视觉验收（0 console/page errors）。
 

@@ -123,13 +123,13 @@ test("正常路径：探活、permit、配额累计与被动快照落盘脱敏",
   const permit = await service.checkPermit({ egressId: "eg-1", action: "detail" });
   assert.equal(permit.allowed, true);
   assert.ok(permit.suggested_delay_ms >= 6000 && permit.suggested_delay_ms <= 90000);
-  assert.equal(permit.remaining_detail_today, 80);
+  assert.equal(permit.remaining_detail_today, 45);
 
   await service.reportOutcome({ egressId: "eg-1", action: "detail", outcome: "success" });
   await service.reportOutcome({ egressId: "eg-1", action: "detail", outcome: "success" });
   const after = await service.checkPermit({ egressId: "eg-1", action: "detail" });
   assert.equal(after.allowed, true);
-  assert.equal(after.remaining_detail_today, 78);
+  assert.equal(after.remaining_detail_today, 43);
 
   const overview = await service.getOverview();
   assert.equal(overview.egress_ledger["eg-1"].counters.window_1h.detail_reads, 2);
@@ -212,6 +212,7 @@ test("对抗边界 1：滑动窗口跨整点突刺仍拒绝，满一小时后恢
     assert.equal(blocked.reason, "DETAIL_HOURLY_QUOTA_EXCEEDED");
 
     now = Date.UTC(2026, 11, 30, 18, 0, 0);
+    await probeHealthy(service);
     const resumed = await service.checkPermit({ egressId: "eg-1", action: "detail" });
     assert.equal(resumed.allowed, true);
   } finally {
@@ -410,6 +411,7 @@ test("对抗边界 3：冷却期满连续 3 次 success 恢复 HEALTHY", async (
     assert.equal(risk.health_status, "COOLDOWN");
 
     now = risk.cooldown_until + 1000;
+    await probeHealthy(service);
     await service.reportOutcome({ egressId: "eg-1", outcome: "success" });
     await service.reportOutcome({ egressId: "eg-1", outcome: "success" });
     const before = await service.getOverview();
@@ -1016,4 +1018,274 @@ test("cookie_updated 回归：ack-reset HTTP 准确记录 true，未传默认 fa
     .find((ev) => ev.type === "ACK_MANUAL_RESET" && ev.note === "仅人工验证");
   assert.ok(lastFalse, "应存在 ACK_MANUAL_RESET 事件");
   assert.equal(lastFalse.cookie_updated, false);
+});
+
+test("探活 TTL：301s 过期后拒绝派发并返回 PROBE_STALE_OR_MISSING", async () => {
+  const dir = createTempDir();
+  try {
+    let now = Date.UTC(2026, 11, 31, 8, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await probeHealthy(service);
+    const fresh = await service.checkPermit({ egressId: "eg-1", action: "detail" });
+    assert.equal(fresh.allowed, true);
+
+    now += 301 * 1000;
+    const stale = await service.checkPermit({ egressId: "eg-1", action: "detail" });
+    assert.equal(stale.allowed, false);
+    assert.equal(stale.reason, "PROBE_STALE_OR_MISSING");
+    assert.equal(stale.retry_after_sec, 60);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("leaseId 预占：cancel 释放预占且不扣日配额", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    await probeHealthy(service);
+    const reserved = await service.checkPermit({ egressId: "eg-1", action: "detail", reserve: true });
+    assert.equal(reserved.allowed, true);
+    assert.ok(reserved.lease_id);
+    assert.equal(reserved.remaining_detail_today, 44);
+
+    const midOverview = await service.getOverview();
+    assert.equal(midOverview.egress_ledger["eg-1"].pending_leases_count, 1);
+
+    const cancelled = await service.reportOutcome({
+      egressId: "eg-1",
+      action: "detail",
+      outcome: "cancel",
+      leaseId: reserved.lease_id,
+    });
+    assert.equal(cancelled.pending_leases_count, 0);
+
+    const after = await service.checkPermit({ egressId: "eg-1", action: "detail" });
+    assert.equal(after.allowed, true);
+    assert.equal(after.remaining_detail_today, 45);
+    const overview = await service.getOverview();
+    assert.equal(overview.egress_ledger["eg-1"].counters.window_1h.detail_reads, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("leaseId 预占：reserve + success 不重复计双份", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    await probeHealthy(service);
+    const reserved = await service.checkPermit({ egressId: "eg-1", action: "detail", reserve: true });
+    assert.equal(reserved.allowed, true);
+    assert.ok(reserved.lease_id);
+
+    await service.reportOutcome({
+      egressId: "eg-1",
+      action: "detail",
+      outcome: "success",
+      leaseId: reserved.lease_id,
+    });
+    const after = await service.checkPermit({ egressId: "eg-1", action: "detail" });
+    assert.equal(after.allowed, true);
+    assert.equal(after.remaining_detail_today, 44);
+    const overview = await service.getOverview();
+    assert.equal(overview.egress_ledger["eg-1"].counters.window_1h.detail_reads, 1);
+    assert.equal(overview.egress_ledger["eg-1"].pending_leases_count, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("list_per_day：达日上限后拒派 LIST_DAILY_QUOTA_EXCEEDED", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({
+      dir,
+      config: { guard: { listPerHour: 10, listPerDay: 2 } },
+    });
+    await probeHealthy(service);
+    for (let i = 0; i < 2; i += 1) {
+      const reserved = await service.checkPermit({ egressId: "eg-1", action: "list", reserve: true });
+      assert.equal(reserved.allowed, true);
+      await service.reportOutcome({
+        egressId: "eg-1",
+        action: "list",
+        outcome: "success",
+        leaseId: reserved.lease_id,
+      });
+    }
+    const blocked = await service.checkPermit({ egressId: "eg-1", action: "list" });
+    assert.equal(blocked.allowed, false);
+    assert.equal(blocked.reason, "LIST_DAILY_QUOTA_EXCEEDED");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cooldown_history：连续 RGV587 记录窗口并通过 getCooldownWindows 返回", async () => {
+  const dir = createTempDir();
+  try {
+    let now = Date.UTC(2026, 11, 31, 9, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await probeHealthy(service);
+    await service.reportOutcome({ egressId: "eg-1", outcome: "risk_hit", riskCode: "RGV587" });
+    now += 1000;
+    await service.reportOutcome({ egressId: "eg-1", outcome: "risk_hit", riskCode: "RGV587" });
+
+    const windows = await service.getCooldownWindows("eg-1");
+    assert.equal(windows.length, 2);
+    assert.equal(windows[0].from, Date.UTC(2026, 11, 31, 9, 0, 0));
+    assert.equal(windows[0].to, Date.UTC(2026, 11, 31, 9, 0, 1));
+    assert.equal(windows[1].from, Date.UTC(2026, 11, 31, 9, 0, 1));
+    assert.equal(windows[1].to, now + 6 * 3_600_000);
+    assert.deepEqual(await service.getCooldownWindows("eg-unknown"), []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task 4.1 对抗边界：不同非法 IP 字符串仍判 FAIL_CLOSED", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    const host = await service.updateHostProbe({ publicIp: "invalid-host-ip", ok: true });
+    assert.equal(host.probe_ok, false);
+    assert.equal(host.direct_public_ip_masked, "unknown");
+
+    const egress = await service.updateEgressProbe({
+      egressId: "eg-bad-ip",
+      ok: true,
+      publicIp: "invalid-egress-ip",
+    });
+    assert.equal(egress.health_status, "FAIL_CLOSED");
+    assert.equal(egress.isolation_ok, false);
+
+    const permit = await service.checkPermit({ egressId: "eg-bad-ip", action: "detail" });
+    assert.equal(permit.allowed, false);
+    assert.equal(permit.reason, "EGRESS_FAIL_CLOSED_OR_UNISOLATED");
+    const overview = await service.getOverview();
+    assert.equal(overview.global_guard.circuit_state, "FAIL_CLOSED");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task 4.1 对抗边界：含 constructor 脏键的历史 ledger 不导致 updateHostProbe 抛错", async () => {
+  const dir = createTempDir();
+  try {
+    const dirtyState = {
+      egress_ledger: {
+        constructor: { public_ip_hash: null, health_status: "HEALTHY" },
+        "eg-1": { public_ip_hash: null, health_status: "HEALTHY", requires_ip_isolation: true },
+      },
+    };
+    const fakeStore = {
+      state: dirtyState,
+      async readState() {
+        return structuredClone(this.state);
+      },
+      async updateState(_namespace, mutator) {
+        const next = mutator(structuredClone(this.state));
+        this.state = next;
+        return structuredClone(next);
+      },
+    };
+    const { service } = createGuard({ dir, store: fakeStore });
+    const host = await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+    assert.equal(host.probe_ok, true);
+    assert.equal(host.direct_public_ip_masked, "203.0.*.*");
+    const ledgerKeys = Object.keys(fakeStore.state.egress_ledger);
+    assert.ok(ledgerKeys.includes("eg-1"));
+    assert.equal(ledgerKeys.includes("constructor"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task 4.1 对抗边界：extendLease 延长有效预占且不存在 lease 返回 extended:false", async () => {
+  const dir = createTempDir();
+  try {
+    let now = Date.UTC(2026, 11, 31, 10, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await probeHealthy(service);
+    const reserved = await service.checkPermit({ egressId: "eg-1", action: "detail", reserve: true });
+    assert.equal(reserved.allowed, true);
+    assert.ok(reserved.lease_id);
+
+    const extendMs = 300_000;
+    const extended = await service.extendLease({
+      egressId: "eg-1",
+      leaseId: reserved.lease_id,
+      extendMs,
+      nowMs: now + 400_000,
+    });
+    assert.equal(extended.ok, true);
+    assert.equal(extended.extended, true);
+    assert.equal(extended.expires_at, now + 400_000 + extendMs);
+
+    const missing = await service.extendLease({
+      egressId: "eg-1",
+      leaseId: "lease-does-not-exist",
+      extendMs,
+      nowMs: now + 10_000,
+    });
+    assert.equal(missing.ok, true);
+    assert.equal(missing.extended, false);
+    assert.equal(missing.expires_at, null);
+
+    const unknownEgress = await service.extendLease({
+      egressId: "eg-unknown",
+      leaseId: reserved.lease_id,
+      extendMs,
+      nowMs: now + 10_000,
+    });
+    assert.equal(unknownEgress.extended, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task 4.1 对抗边界：recordPassiveSnapshots 极端 ts 回退 now", async () => {
+  const dir = createTempDir();
+  try {
+    const now = Date.UTC(2027, 0, 2, 12, 0, 0);
+    const { service } = createGuard({ dir, nowImpl: () => now });
+    await service.recordPassiveSnapshots({
+      items: [
+        { item_id: "ts-1999", ts: Date.UTC(1999, 0, 1), price: 10, wantCnt: 1 },
+        { item_id: "ts-future", ts: now + 10 * 365 * 86400_000, price: 12, wantCnt: 2 },
+      ],
+    });
+    const file = path.join(dir, "trends", "snapshots-2027-01.ndjson");
+    const rows = fs
+      .readFileSync(file, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.equal(row.ts, now);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Task 4.1 对抗边界：updateEgressProbe 超大 meta 被截断不膨胀", async () => {
+  const dir = createTempDir();
+  try {
+    const { service } = createGuard({ dir });
+    await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
+    const egress = await service.updateEgressProbe({
+      egressId: "eg-1",
+      ok: true,
+      publicIp: "198.51.100.20",
+      meta: { blob: "x".repeat(50_000) },
+    });
+    assert.deepEqual(egress.meta, { truncated: true });
+    const overview = await service.getOverview();
+    assert.ok(JSON.stringify(overview).length < 50_000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -138,6 +138,8 @@ export function createHubServer({
   captchaSolverAdapter = null,
   listingDraftService = null,
   riskGuard = null,
+  trendsService = null,
+  taskQueue = null,
 } = {}) {
   const settings = config && typeof config === "object" ? config : {};
   requireDependency("store", store, ["appendEvent", "listEvents", "readHandoffs", "writeHandoffs"]);
@@ -179,6 +181,29 @@ export function createHubServer({
       "setKillSwitch",
       "ackManualReset",
       "recordPassiveSnapshots",
+      "getCooldownWindows",
+      "extendLease",
+    ]);
+  }
+  if (trendsService !== null) {
+    requireDependency("trendsService", trendsService, [
+      "getRanking",
+      "getItemDetail",
+      "recordMarkAction",
+      "rebuildIndex",
+      "ingestSnapshots",
+      "isItemStopped",
+    ]);
+  }
+  if (taskQueue !== null) {
+    requireDependency("taskQueue", taskQueue, [
+      "recordHello",
+      "verifyWorkerToken",
+      "leaseNextTask",
+      "completeTask",
+      "recordVerifyState",
+      "getWorkersOverview",
+      "resetWorkerState",
     ]);
   }
 
@@ -394,8 +419,94 @@ export function createHubServer({
   }
 
   function requireWriteAuth(req) {
+    const hasAgentToken = typeof config?.agentToken === "string" && config.agentToken.trim() !== "";
+    const hasHubToken = typeof config?.guard?.hubToken === "string" && config.guard.hubToken.trim() !== "";
+    if (!hasAgentToken && hasHubToken) {
+      requireHubToken(req);
+      return;
+    }
     if (!sellerAdapter.verifyBearer(req.headers.authorization)) {
       throw httpError(401, "unauthorized");
+    }
+  }
+
+  function verifyHostHeader(req) {
+    const raw = req.headers.host;
+    if (typeof raw !== "string" || raw.trim() === "") {
+      throw httpError(403, "forbidden_host");
+    }
+    const match = /^([^:\s/\\]+):(\d+)$/.exec(raw.trim());
+    if (!match) {
+      throw httpError(403, "forbidden_host");
+    }
+    const hostname = match[1].toLowerCase();
+    if (hostname !== "127.0.0.1" && hostname !== "localhost") {
+      throw httpError(403, "forbidden_host");
+    }
+    if (match[2] !== String(currentPort())) {
+      throw httpError(403, "forbidden_host");
+    }
+  }
+
+  function safeTokenEqual(expected, actual) {
+    const expectedBuf = Buffer.from(String(expected), "utf8");
+    const actualBuf = Buffer.from(String(actual), "utf8");
+    return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+  }
+
+  function headerToken(req, name) {
+    const value = req.headers[name];
+    return typeof value === "string" ? value : "";
+  }
+
+  function configuredHubToken() {
+    const hubToken = config?.guard?.hubToken || config?.agentToken || "";
+    return typeof hubToken === "string" ? hubToken : "";
+  }
+
+  function configuredIngestToken() {
+    const token = config?.guard?.ingestToken || "";
+    return typeof token === "string" ? token : "";
+  }
+
+  function requireHubToken(req) {
+    const expected = configuredHubToken();
+    if (expected === "") {
+      throw httpError(503, "hub_token_not_configured");
+    }
+    let provided = headerToken(req, "x-hub-token");
+    if (provided === "") {
+      const authorization = headerToken(req, "authorization");
+      if (authorization.toLowerCase().startsWith("bearer ")) {
+        provided = authorization.slice(7).trim();
+      }
+    }
+    if (provided === "" || !safeTokenEqual(expected, provided)) {
+      throw httpError(401, "unauthorized");
+    }
+  }
+
+  function requirePassiveToken(req) {
+    const hubExpected = configuredHubToken();
+    const ingestExpected = configuredIngestToken();
+    if (hubExpected === "" && ingestExpected === "") {
+      throw httpError(503, "ingest_token_not_configured");
+    }
+    const hubProvided = headerToken(req, "x-hub-token");
+    const ingestProvided = headerToken(req, "x-hub-ingest-token");
+    const hubOk = hubExpected !== "" && hubProvided !== "" && safeTokenEqual(hubExpected, hubProvided);
+    const ingestOk =
+      ingestExpected !== "" && ingestProvided !== "" && safeTokenEqual(ingestExpected, ingestProvided);
+    if (!hubOk && !ingestOk) {
+      throw httpError(401, "invalid_ingest_token");
+    }
+  }
+
+  function requireWorkerAuth(req, workerId) {
+    requireService("task_queue", taskQueue);
+    const token = headerToken(req, "x-worker-token");
+    if (!workerId || token === "" || !taskQueue.verifyWorkerToken(workerId, token)) {
+      throw httpError(401, "invalid_worker_token");
     }
   }
 
@@ -567,7 +678,8 @@ export function createHubServer({
   async function handleGuardOverview(res) {
     const service = requireService("risk_guard", riskGuard);
     const guard = await service.getOverview();
-    sendJson(res, 200, { ok: true, guard });
+    const workers = taskQueue ? taskQueue.getWorkersOverview() : [];
+    sendJson(res, 200, { ok: true, guard, workers });
   }
 
   async function handleGuardPermit(req, res, url) {
@@ -618,6 +730,7 @@ export function createHubServer({
       action: source.action ?? "detail",
       outcome: source.outcome ?? "success",
       riskCode: pickField(source, "risk_code", "riskCode") ?? null,
+      leaseId: pickField(source, "lease_id", "leaseId") ?? null,
     });
     sendJson(res, 200, { ok: true, egress });
   }
@@ -654,25 +767,43 @@ export function createHubServer({
     const source = payload && typeof payload === "object" ? payload : {};
     const egressId = pickField(source, "egress_id", "egressId") || "egress-ext-passive";
     const riskSignal = source.risk_signal;
-    if (
+    const hasRiskCode =
       riskSignal &&
       typeof riskSignal === "object" &&
       !Array.isArray(riskSignal) &&
       typeof riskSignal.code === "string" &&
-      riskSignal.code.trim() !== ""
-    ) {
+      riskSignal.code.trim() !== "";
+    const items = Array.isArray(source.items) ? source.items : [];
+    const maxBatch = Number(config?.guard?.maxIngestBatch) || 200;
+    if (items.length > maxBatch) {
+      throw httpError(400, `items exceed maxBatch (${maxBatch})`);
+    }
+    const validItems = items.filter((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return false;
+      }
+      if (typeof item.item_id !== "string") {
+        return false;
+      }
+      const trimmed = item.item_id.trim();
+      return trimmed !== "" && trimmed.length <= 64;
+    });
+    if (!hasRiskCode && validItems.length === 0) {
+      return sendJson(res, 200, { ok: true, ingested: 0 });
+    }
+    if (hasRiskCode) {
       await service.reportOutcome({
         egressId,
         source: "ext_passive",
-        action: typeof riskSignal.action === "string" && riskSignal.action !== "" ? riskSignal.action : "list",
+        action: riskSignal.action === "detail" ? "detail" : "list",
         outcome: "risk_hit",
         riskCode: riskSignal.code,
       });
     }
     let ingested = 0;
-    if (Array.isArray(source.items)) {
+    if (validItems.length > 0) {
       const result = await service.recordPassiveSnapshots({
-        items: source.items,
+        items: validItems,
         source: "ext_passive",
         egressId,
       });
@@ -681,13 +812,325 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, ingested });
   }
 
+  async function handleWorkerHello(req, res) {
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const workerId = typeof source.worker_id === "string" ? source.worker_id.trim() : "";
+    requireWorkerAuth(req, workerId);
+    const result = await taskQueue.recordHello({ worker_id: workerId, version: source.version ?? "" });
+    sendJson(res, 200, result);
+  }
+
+  async function handleWorkerTask(req, res, url) {
+    const guardService = requireService("risk_guard", riskGuard);
+    const workerId = url.searchParams.get("worker_id") ?? "";
+    requireWorkerAuth(req, workerId);
+    const task = await taskQueue.leaseNextTask({
+      worker_id: workerId,
+      guard: guardService,
+      isItemStopped: (id) => (trendsService ? trendsService.isItemStopped(id) : false),
+    });
+    if (task === null || task === undefined) {
+      res.writeHead(204, { "cache-control": "no-store" });
+      res.end();
+      return;
+    }
+    sendJson(res, 200, task);
+  }
+
+  async function handleWorkerResult(req, res) {
+    const guardService = requireService("risk_guard", riskGuard);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    requireWorkerAuth(req, source.worker_id);
+    const result = await taskQueue.completeTask({
+      worker_id: source.worker_id,
+      task_id: source.task_id,
+      lease_id: source.lease_id ?? null,
+      ok: Boolean(source.ok),
+      error: source.error ?? null,
+      risk: source.risk ?? null,
+      items: Array.isArray(source.items) ? source.items : [],
+      guard: guardService,
+      trends: trendsService,
+    });
+    if (result?.error === "LEASE_MISMATCH_OR_EXPIRED") {
+      return sendJson(res, 409, result);
+    }
+    if (result?.error === "TASK_OR_WORKER_NOT_FOUND") {
+      return sendJson(res, 404, result);
+    }
+    return sendJson(res, 200, result);
+  }
+
+  async function handleWorkerVerify(req, res) {
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    requireWorkerAuth(req, source.worker_id);
+    const guardService = requireService("risk_guard", riskGuard);
+    const result = await taskQueue.recordVerifyState({
+      worker_id: source.worker_id,
+      task_id: source.task_id,
+      state: source.state,
+      guard: guardService,
+    });
+    if (result?.error === "UNKNOWN_WORKER") {
+      return sendJson(res, 404, result);
+    }
+    if (result?.error === "LEASE_MISMATCH_OR_EXPIRED") {
+      return sendJson(res, 409, result);
+    }
+    if (result?.error === "GUARD_LEASE_EXTEND_FAILED") {
+      return sendJson(res, 503, result);
+    }
+    return sendJson(res, 200, result);
+  }
+
+  async function handleWorkerReset(req, res) {
+    requireHubToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const workerId = typeof source.worker_id === "string" ? source.worker_id.trim() : "";
+    if (workerId === "") {
+      throw httpError(400, "worker_id_required");
+    }
+    const result = await taskQueue.resetWorkerState(workerId);
+    if (!result?.ok) {
+      const status = result?.error === "WORKER_NOT_EXPIRED" ? 409 : 404;
+      return sendJson(res, status, result);
+    }
+    return sendJson(res, 200, result);
+  }
+
+  async function handleIngestPassiveV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requirePassiveToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const headerEgress = headerToken(req, "x-egress-id");
+    const egressId = headerEgress || "egress-ext-passive";
+    const riskSignal = source.risk_signal;
+    const hasRiskCode =
+      riskSignal &&
+      typeof riskSignal === "object" &&
+      !Array.isArray(riskSignal) &&
+      typeof riskSignal.code === "string" &&
+      riskSignal.code.trim() !== "";
+    const items = Array.isArray(source.items) ? source.items : [];
+    const maxBatch = Number(config?.guard?.maxIngestBatch) || 200;
+    if (items.length > maxBatch) {
+      throw httpError(400, `items exceed maxBatch (${maxBatch})`);
+    }
+    const validItems = items.filter((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        return false;
+      }
+      if (typeof item.item_id !== "string") {
+        return false;
+      }
+      const trimmed = item.item_id.trim();
+      return trimmed !== "" && trimmed.length <= 64;
+    });
+    if (!hasRiskCode && validItems.length === 0) {
+      return sendJson(res, 200, { ok: true, ingested: 0 });
+    }
+    if (hasRiskCode) {
+      await service.reportOutcome({
+        egressId,
+        source: "ext_passive",
+        action: riskSignal.action === "detail" ? "detail" : "list",
+        outcome: "risk_hit",
+        riskCode: riskSignal.code,
+      });
+    }
+    let ingested = 0;
+    if (validItems.length > 0) {
+      const action = source.action === "detail" ? "detail" : "list";
+      if (!hasRiskCode) {
+        await service.reportOutcome({
+          egressId,
+          source: "ext_passive",
+          action,
+          outcome: "success",
+        });
+      }
+      if (trendsService === null) {
+        const result = await service.recordPassiveSnapshots({
+          items: validItems,
+          source: "ext_passive",
+          egressId,
+        });
+        ingested = result?.ingested ?? 0;
+      } else {
+        const cooldownWindows = await service.getCooldownWindows(egressId);
+        const result = await trendsService.ingestSnapshots({
+          egressId,
+          source: "ext_passive",
+          action,
+          items: validItems,
+          cooldownWindows,
+        });
+        ingested = result?.ingested ?? (result?.written ?? 0) + (result?.deduped ?? 0);
+      }
+    }
+    sendJson(res, 200, { ok: true, ingested });
+  }
+
+  async function handleGuardHostProbeV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireHubToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const host_network = await service.updateHostProbe({
+      publicIp: pickField(source, "public_ip", "publicIp"),
+      ok: source.ok === undefined ? true : source.ok,
+    });
+    sendJson(res, 200, { ok: true, host_network });
+  }
+
+  async function handleGuardEgressProbeV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireHubToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egress = await service.updateEgressProbe({
+      egressId: pickField(source, "egress_id", "egressId"),
+      ok: source.ok,
+      publicIp: pickField(source, "public_ip", "publicIp"),
+      meta: source.meta && typeof source.meta === "object" ? source.meta : {},
+    });
+    sendJson(res, 200, { ok: true, egress });
+  }
+
+  async function handleGuardOverviewV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireHubToken(req);
+    const guard = await service.getOverview();
+    const workers = taskQueue ? taskQueue.getWorkersOverview() : [];
+    sendJson(res, 200, { ok: true, guard, workers });
+  }
+
+  async function handleGuardKillSwitchV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireHubToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    if (typeof source.enabled !== "boolean") {
+      throw httpError(400, "enabled_boolean_required");
+    }
+    const global_guard = await service.setKillSwitch(source.enabled, source.reason ?? null);
+    sendJson(res, 200, { ok: true, global_guard });
+  }
+
+  async function handleGuardAckResetV31(req, res) {
+    const service = requireService("risk_guard", riskGuard);
+    requireHubToken(req);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const egressId = pickField(source, "egress_id", "egressId");
+    const egress = await service.ackManualReset({
+      egressId,
+      note: source.note ?? "",
+      cookieUpdated: Boolean(source.cookie_updated ?? source.cookieUpdated),
+    });
+    sendJson(res, 200, { ok: true, egress });
+  }
+
+  function parseOptionalNumberParam(url, name) {
+    const raw = url.searchParams.get(name);
+    if (raw === null || raw.trim() === "") {
+      return null;
+    }
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  async function handleTrendsRanking(req, res, url) {
+    requireHubToken(req);
+    const service = requireService("trends", trendsService);
+    const minPrice = parseOptionalNumberParam(url, "minPrice");
+    const maxPrice = parseOptionalNumberParam(url, "maxPrice");
+    const minScore = parseOptionalNumberParam(url, "minScore");
+    const items = service.getRanking({
+      tab: url.searchParams.get("tab") || "rising",
+      minPrice,
+      maxPrice,
+      minScore,
+      limit: parseLimit(url),
+      q: url.searchParams.get("q") ?? "",
+    });
+    sendJson(res, 200, { ok: true, items });
+  }
+
+  async function handleTrendsItemDetail(req, res, rawItemId) {
+    requireHubToken(req);
+    const service = requireService("trends", trendsService);
+    let itemId;
+    try {
+      itemId = decodeURIComponent(rawItemId);
+    } catch (error) {
+      void error;
+      throw httpError(400, "item id is not valid URI encoding");
+    }
+    const item = service.getItemDetail(itemId);
+    if (!item) {
+      throw httpError(404, "trend_item_not_found");
+    }
+    sendJson(res, 200, { ok: true, item });
+  }
+
+  async function handleTrendsMarks(req, res) {
+    requireHubToken(req);
+    const service = requireService("trends", trendsService);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    let result;
+    try {
+      result = service.recordMarkAction({
+        item_id: source.item_id,
+        action: source.action,
+        reason: source.reason ?? null,
+        rank: source.rank ?? null,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message === "INVALID_MARK_ACTION") {
+        throw httpError(400, "invalid_mark_action");
+      }
+      throw error;
+    }
+    sendJson(res, 200, result);
+  }
+
+  async function handleTrendsRebuild(req, res) {
+    requireHubToken(req);
+    const service = requireService("trends", trendsService);
+    const cooldownWindowsByEgress = {};
+    if (riskGuard !== null && typeof riskGuard.getOverview === "function") {
+      const overview = await riskGuard.getOverview();
+      const egressIds = Object.keys(overview?.egress_ledger ?? {});
+      for (const egressId of egressIds) {
+        cooldownWindowsByEgress[egressId] =
+          typeof riskGuard.getCooldownWindows === "function"
+            ? await riskGuard.getCooldownWindows(egressId)
+            : [];
+      }
+    }
+    const result = await service.rebuildIndex({ cooldownWindowsByEgress });
+    sendJson(res, 200, { ok: true, ...result });
+  }
+
   async function route(req, res) {
+    verifyHostHeader(req);
     const url = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${port}`);
     const pathname = url.pathname;
     const method = req.method ?? "GET";
 
     if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
-      verifyLoopbackOrigin(req, { allowExtensionOrigin: pathname === "/api/v1/ingest/passive" });
+      const allowExtensionOrigin =
+        pathname === "/api/ingest/passive" ||
+        pathname === "/api/v1/ingest/passive" ||
+        pathname.startsWith("/api/worker/");
+      verifyLoopbackOrigin(req, { allowExtensionOrigin });
     }
 
     if (pathname === "/api/v1/health") {
@@ -822,6 +1265,112 @@ export function createHubServer({
       return handlePublishDraft(req, res, draftId);
     }
 
+    if (pathname === "/api/worker/hello") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleWorkerHello(req, res);
+    }
+
+    if (pathname === "/api/worker/task") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleWorkerTask(req, res, url);
+    }
+
+    if (pathname === "/api/worker/result") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleWorkerResult(req, res);
+    }
+
+    if (pathname === "/api/worker/verify") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleWorkerVerify(req, res);
+    }
+
+    if (pathname === "/api/worker/reset") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleWorkerReset(req, res);
+    }
+
+    if (pathname === "/api/ingest/passive") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleIngestPassiveV31(req, res);
+    }
+
+    if (pathname === "/api/guard/probe/host") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardHostProbeV31(req, res);
+    }
+
+    if (pathname === "/api/guard/probe/egress") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardEgressProbeV31(req, res);
+    }
+
+    if (pathname === "/api/guard/overview") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardOverviewV31(req, res);
+    }
+
+    if (pathname === "/api/guard/kill-switch") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardKillSwitchV31(req, res);
+    }
+
+    if (pathname === "/api/guard/ack-reset") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleGuardAckResetV31(req, res);
+    }
+
+    if (pathname === "/api/v1/trends/ranking") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleTrendsRanking(req, res, url);
+    }
+
+    const trendItemMatch = /^\/api\/v1\/trends\/items\/([^/]+)$/.exec(pathname);
+    if (trendItemMatch !== null) {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleTrendsItemDetail(req, res, trendItemMatch[1]);
+    }
+
+    if (pathname === "/api/v1/trends/marks") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleTrendsMarks(req, res);
+    }
+
+    if (pathname === "/api/v1/trends/rebuild") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleTrendsRebuild(req, res);
+    }
+
     if (pathname === "/api/v1/guard/overview") {
       if (method !== "GET") {
         return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
@@ -927,10 +1476,22 @@ export function createHubServer({
     }
   });
 
+  let startPromise = null;
+
   function start() {
-    return new Promise((resolve, reject) => {
+    if (server.listening) {
+      const address = server.address();
+      const boundPort = address && typeof address === "object" ? address.port : port;
+      activePort = boundPort;
+      return Promise.resolve({ host: LOOPBACK_HOST, port: boundPort });
+    }
+    if (startPromise !== null) {
+      return startPromise;
+    }
+    startPromise = new Promise((resolve, reject) => {
       function onError(error) {
         server.removeListener("listening", onListening);
+        startPromise = null;
         reject(error);
       }
 
@@ -940,13 +1501,22 @@ export function createHubServer({
         const address = server.address();
         const boundPort = address && typeof address === "object" ? address.port : port;
         activePort = boundPort;
+        startPromise = null;
         resolve({ host: LOOPBACK_HOST, port: boundPort });
       }
 
       server.once("error", onError);
       server.once("listening", onListening);
-      server.listen(port, LOOPBACK_HOST);
+      try {
+        server.listen(port, LOOPBACK_HOST);
+      } catch (error) {
+        server.removeListener("error", onError);
+        server.removeListener("listening", onListening);
+        startPromise = null;
+        reject(error);
+      }
     });
+    return startPromise;
   }
 
   function stop() {

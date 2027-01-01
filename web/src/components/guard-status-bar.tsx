@@ -1,4 +1,4 @@
-import { useState } from "react";
+import React, { useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,6 +57,7 @@ export function GuardStatusBar({
   const [killDialogOpen, setKillDialogOpen] = useState(false);
   const [killReason, setKillReason] = useState("");
   const [killSubmitting, setKillSubmitting] = useState(false);
+  const [killTargetEnabled, setKillTargetEnabled] = React.useState<boolean>(false);
 
   const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
   const guardView = guard as GuardOverviewLike | null;
@@ -71,6 +72,7 @@ export function GuardStatusBar({
 
   const openKillDialog = () => {
     setKillReason("");
+    setKillTargetEnabled(!killSwitchActive);
     setKillDialogOpen(true);
   };
 
@@ -80,10 +82,10 @@ export function GuardStatusBar({
     }
     const trimmed = killReason.trim();
     if (trimmed.length === 0) {
-      toast.error(killSwitchActive ? "请填写解除急停原因" : "请填写急停原因");
+      toast.error(killTargetEnabled ? "请填写急停原因" : "请填写解除急停原因");
       return;
     }
-    const enable = !killSwitchActive;
+    const enable = killTargetEnabled;
     setKillSubmitting(true);
     try {
       await hubApi.setGuardKillSwitch(enable, trimmed, agentToken);
@@ -240,22 +242,22 @@ export function GuardStatusBar({
       <Dialog open={killDialogOpen} onOpenChange={setKillDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{killSwitchActive ? "解除全局急停" : "开启全局急停"}</DialogTitle>
+            <DialogTitle>{killTargetEnabled ? "开启全局急停" : "解除全局急停"}</DialogTitle>
             <DialogDescription>
-              {killSwitchActive
-                ? "解除后将恢复对外访问的风控放行；卖家主引擎 ydisks_seller_engine 受保护不重启。"
-                : "开启后所有对外操作立即暂停；卖家主引擎 ydisks_seller_engine 受保护不重启。"}
+              {killTargetEnabled
+                ? "开启后所有对外操作立即暂停；卖家主引擎 ydisks_seller_engine 受保护不重启。"
+                : "解除后将恢复对外访问的风控放行；卖家主引擎 ydisks_seller_engine 受保护不重启。"}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-1.5">
             <label className="text-xs text-muted-foreground" htmlFor="guard-kill-reason">
-              {killSwitchActive ? "解除原因（必填）" : "急停原因（必填）"}
+              {killTargetEnabled ? "急停原因（必填）" : "解除原因（必填）"}
             </label>
             <Input
               id="guard-kill-reason"
               value={killReason}
               onChange={(event) => setKillReason(event.target.value)}
-              placeholder={killSwitchActive ? "例如：已确认平台风控解除" : "例如：发现平台风控告警"}
+              placeholder={killTargetEnabled ? "例如：发现平台风控告警" : "例如：已确认平台风控解除"}
               disabled={killSubmitting}
             />
           </div>
@@ -268,11 +270,11 @@ export function GuardStatusBar({
               取消
             </Button>
             <Button
-              variant={killSwitchActive ? "default" : "destructive"}
+              variant={killTargetEnabled ? "destructive" : "default"}
               onClick={() => void handleKillSwitchSubmit()}
               disabled={killSubmitting || killReason.trim().length === 0}
             >
-              {killSubmitting ? "提交中…" : killSwitchActive ? "确认解除" : "确认开启"}
+              {killSubmitting ? "提交中…" : killTargetEnabled ? "确认开启" : "确认解除"}
             </Button>
           </DialogFooter>
         </DialogContent>

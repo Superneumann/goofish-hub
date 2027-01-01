@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Goofish Passive Capture & Worker",
+  "version": "0.3.2",
+  "description": "双模闲鱼 MTOP 旁路采集与低频派活扩展（零依赖，仅向本地 Hub 上报）",
+  "options_page": "options.html",
+  "permissions": [
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.goofish.com/*",
+    "http://127.0.0.1:18780/*",
+    "http://localhost:18780/*"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.goofish.com/*"
+      ],
+      "js": [
+        "main-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://*.goofish.com/*"
+      ],
+      "js": [
+        "content-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    }
+  ]
+}

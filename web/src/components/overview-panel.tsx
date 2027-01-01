@@ -27,6 +27,7 @@ import {
   type HealthResponse,
   type RuntimeProbe,
   type StatusResponse,
+  type WorkerOverview,
   formatTime,
   formatUptime,
 } from "@/lib/api";
@@ -41,6 +42,7 @@ interface OverviewPanelProps {
   loading: boolean;
   onNavigate: (tab: string) => void;
   guard?: GuardOverviewResponse | null;
+  workers?: WorkerOverview[];
   nowMs?: number;
   agentToken?: string;
   guardRefreshing?: boolean;
@@ -104,6 +106,7 @@ export function OverviewPanel({
   loading,
   onNavigate,
   guard = null,
+  workers,
   nowMs,
   agentToken,
   guardRefreshing = false,
@@ -231,6 +234,7 @@ export function OverviewPanel({
 
       <GuardLedgerPanel
         guard={guard}
+        workers={workers}
         nowMs={nowMs}
         agentToken={agentToken}
         refreshing={guardRefreshing}

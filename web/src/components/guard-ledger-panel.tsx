@@ -29,7 +29,14 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { hubApi, type GuardCounters, type GuardEgressEntry, type GuardOverviewResponse } from "@/lib/api";
+import {
+  formatTime,
+  hubApi,
+  type GuardCounters,
+  type GuardEgressEntry,
+  type GuardOverviewResponse,
+  type WorkerOverview,
+} from "@/lib/api";
 import {
   BACKOFF_LEVEL_LABELS,
   calcQuotaUsage,
@@ -44,6 +51,7 @@ import { cn } from "@/lib/utils";
 
 export interface GuardLedgerPanelProps {
   guard: GuardOverviewResponse | null;
+  workers?: WorkerOverview[];
   nowMs?: number;
   agentToken?: string | null;
   refreshing?: boolean;
@@ -117,6 +125,11 @@ function WindowStats({ title, counters }: { title: string; counters: GuardCounte
   );
 }
 
+function readListPerDay(guard: GuardOverviewResponse | null): number {
+  const value = guard?.policy?.list_per_day;
+  return typeof value === "number" && Number.isFinite(value) ? value : 120;
+}
+
 function isResettable(entry: GuardEgressEntry): boolean {
   return (
     entry.requires_manual_ack === true ||
@@ -128,6 +141,7 @@ function isResettable(entry: GuardEgressEntry): boolean {
 
 export function GuardLedgerPanel({
   guard,
+  workers,
   nowMs,
   agentToken,
   refreshing = false,
@@ -318,6 +332,53 @@ export function GuardLedgerPanel({
 
       <Card>
         <CardHeader>
+          <CardTitle>采集 Worker 在线态</CardTitle>
+          <CardDescription>展示已注册采集 Worker 的在线状态与滑块验证等待情况。</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!workers || workers.length === 0 ? (
+            <div className="callout-accent rounded-md p-4 text-sm text-muted-foreground">
+              暂无已注册采集 Worker
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {workers.map((worker) => {
+                const waiting = worker.verify_state?.state === "waiting";
+                return (
+                  <div
+                    key={worker.worker_id}
+                    className={cn(
+                      "flex flex-col gap-2 rounded-md border p-3",
+                      waiting && "callout-accent",
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{worker.worker_id}</span>
+                      <StatusBadge tone={worker.online ? "success" : "neutral"}>
+                        {worker.online ? "在线" : "离线"}
+                      </StatusBadge>
+                      {waiting && <StatusBadge tone="warning">待拖滑块</StatusBadge>}
+                    </div>
+                    <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                      <span>账号 {worker.account || "—"}</span>
+                      <span>出口 {worker.egress_id || "—"}</span>
+                      <span>
+                        版本 {worker.version || "—"} · 状态 {worker.effective_state || "—"}
+                      </span>
+                      <span className="tabular-nums">
+                        最近心跳 {worker.last_seen ? formatTime(worker.last_seen) : "—"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>出口健康账本</CardTitle>
           <CardDescription>按出口查看隔离状态、健康态、退避倒计时与滑动窗口配额。</CardDescription>
         </CardHeader>
@@ -365,6 +426,8 @@ export function GuardLedgerPanel({
                     const window24h = entry.counters?.window_24h;
                     const detailHour = window1h?.detail_reads ?? 0;
                     const detailDay = window24h?.detail_reads ?? 0;
+                    const listHour = window1h?.list_reads ?? 0;
+                    const listDay = window24h?.list_reads ?? 0;
                     const rowHighlighted = highlightedId === entry.egress_id;
 
                     return (
@@ -431,6 +494,16 @@ export function GuardLedgerPanel({
                               label="24h 详情数"
                               used={detailDay}
                               limit={policy?.detail_per_day}
+                            />
+                            <QuotaBar
+                              label="1h 列表数"
+                              used={listHour}
+                              limit={policy?.list_per_hour}
+                            />
+                            <QuotaBar
+                              label="24h 列表数"
+                              used={listDay}
+                              limit={readListPerDay(guard)}
                             />
                           </div>
                         </TableCell>

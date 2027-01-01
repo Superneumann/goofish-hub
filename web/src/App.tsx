@@ -10,6 +10,7 @@ import {
   Minimize2,
   RefreshCw,
   Sparkles,
+  TrendingUp,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ import { HandoffsPanel } from "@/components/handoffs-panel";
 import { OpsPanel } from "@/components/ops-panel";
 import { OverviewPanel } from "@/components/overview-panel";
 import { PricingPanel } from "@/components/pricing-panel";
+import { TrendsPanel } from "@/components/trends-panel";
 import {
   type GuardOverviewResponse,
   type HandoffRecord,
@@ -56,17 +58,26 @@ import {
   type OpsFollowupRecord,
   type PricingRule,
   type StatusResponse,
+  type WorkerOverview,
   HubApiError,
   formatHubError,
   hubApi,
 } from "@/lib/api";
 import { normalizeEgressList } from "@/lib/guard-view";
 
-type NavKey = "overview" | "pricing" | "drafts" | "events" | "ops" | "handoffs";
+type NavKey =
+  | "overview"
+  | "pricing"
+  | "trends"
+  | "drafts"
+  | "events"
+  | "ops"
+  | "handoffs";
 
 const NAV_ITEMS: Array<{ key: NavKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: "overview", label: "运行总览", icon: LayoutDashboard },
   { key: "pricing", label: "阶梯议价", icon: Sparkles },
+  { key: "trends", label: "爆款趋势", icon: TrendingUp },
   { key: "drafts", label: "上架草稿箱", icon: FileText },
   { key: "events", label: "实时事件流", icon: Activity },
   { key: "ops", label: "运营告警", icon: Bell },
@@ -79,6 +90,7 @@ export default function App() {
   const [hubOnline, setHubOnline] = React.useState(false);
   const [focusMode, setFocusMode] = React.useState(false);
   const [guardOverview, setGuardOverview] = React.useState<GuardOverviewResponse | null>(null);
+  const [guardWorkers, setGuardWorkers] = React.useState<WorkerOverview[]>([]);
   const [guardError, setGuardError] = React.useState<string | null>(null);
   const [guardAuthError, setGuardAuthError] = React.useState<string | null>(null);
   const [guardLastUpdatedAt, setGuardLastUpdatedAt] = React.useState<number | null>(null);
@@ -121,6 +133,7 @@ export default function App() {
         typeof guardRes.guard.global_guard === "object"
       ) {
         setGuardOverview(guardRes.guard);
+        setGuardWorkers(Array.isArray(guardRes?.workers) ? guardRes.workers : []);
         setGuardError(null);
         setGuardAuthError(null);
         setGuardLastUpdatedAt(Date.now());
@@ -440,6 +453,7 @@ export default function App() {
               loading={loading}
               onNavigate={(tab) => setActiveNav(tab as NavKey)}
               guard={guardOverview}
+              workers={guardWorkers}
               nowMs={nowMs}
               agentToken={agentToken}
               guardRefreshing={guardRefreshing}
@@ -453,6 +467,16 @@ export default function App() {
               authError={pricingAuthError}
               agentToken={agentToken}
               onRefresh={() => refreshAll(true)}
+              onOpenTokenDialog={() => {
+                setTokenDraft(agentToken);
+                setTokenDialogOpen(true);
+              }}
+            />
+          ) : null}
+
+          {activeNav === "trends" ? (
+            <TrendsPanel
+              agentToken={agentToken}
               onOpenTokenDialog={() => {
                 setTokenDraft(agentToken);
                 setTokenDialogOpen(true);

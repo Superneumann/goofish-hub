@@ -1,0 +1,1600 @@
+{
+    "api": "mtop.idle.web.xyh.item.list",
+    "data": {
+        "cardList": [
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025386,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1113956728678",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01AvP5HH1ZVyB2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01AvP5HH1ZVyB2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01EYv5OzlR8RF2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01wrhIZYpMQDF2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01qxqIJi1JXYD2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01Kb0ldTW8IEC2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "238",
+                        "title": "苹果iPhone X 64G 黑色，ID已退，插卡即用，面容"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1113956728678&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1113956728678",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "Apple/苹果"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "Apple/苹果"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "少量磕碰划痕"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "少量磕碰划痕"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "37",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "大陆国行"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "大陆国行"
+                                            },
+                                            "arg1": "46_tag_r2_37"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "1人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "1人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"少量磕碰划痕\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"1人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01AvP5HH1ZVyB2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "238"
+                    },
+                    "title": "苹果iPhone X 64G 黑色，ID已退，插卡即用，面容",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"少量磕碰划痕\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"1人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025386,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1107503434031",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01ot2EiAkE2MD2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01ot2EiAkE2MD2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1280,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01IObfDX9y4lJ1wqmG_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":960},{\"heightSize\":1280,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01XQ3PIQA09OF1wqmG_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":960}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "238",
+                        "title": "苹果iPhone 7 256G 黑色，无ID 插卡即用，拍照"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1107503434031&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1107503434031",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "Apple/苹果"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "Apple/苹果"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "细微磕碰划痕"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "细微磕碰划痕"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "37",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "大陆国行"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "大陆国行"
+                                            },
+                                            "arg1": "46_tag_r2_37"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"细微磕碰划痕\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01ot2EiAkE2MD2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "238"
+                    },
+                    "title": "苹果iPhone 7 256G 黑色，无ID 插卡即用，拍照",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"细微磕碰划痕\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50023914,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1105385586398",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01xLRlj1jJrFL2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01xLRlj1jJrFL2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN016MpIQpyCeqL2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "150",
+                        "title": "IBF艾博菲迷你筋膜枪，全新未使用礼盒装，配件齐全，主机+4"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1105385586398&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1105385586398",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01xLRlj1jJrFL2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "150"
+                    },
+                    "title": "IBF艾博菲迷你筋膜枪，全新未使用礼盒装，配件齐全，主机+4",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50232001,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1107615156726",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN012soEOmcQXmF2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN012soEOmcQXmF2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01mE9CaywF8fK2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01fnxfLgiWtSB2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01cGK0JpkmNoJ2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01Zx9T5K7RvCG2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "5",
+                        "title": "星星灯串，全新未拆封，透明星星造型，电池款，适合生日、房间、"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1107615156726&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1107615156726",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN012soEOmcQXmF2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "5"
+                    },
+                    "title": "星星灯串，全新未拆封，透明星星造型，电池款，适合生日、房间、",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025387,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1107614556526",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01QjeOHAXskdH2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01QjeOHAXskdH2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01eAVOSnzqxfK2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01VBcqBsWGuUB2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01IVTjmcVmo9I2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01kHF7EVfOuzE2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01K1janYN8PoI2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01Nj4uZjFxqmI2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01RwZ3Z6vICuK2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01PeioO15QsgB2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "2",
+                        "title": "手机壳一批，全新未使用，卡通动漫、纯色、镜面、个性都有，开孔"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1107614556526&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1107614556526",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "Apple/苹果"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "Apple/苹果"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "全新"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "全新"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01QjeOHAXskdH2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "2"
+                    },
+                    "title": "手机壳一批，全新未使用，卡通动漫、纯色、镜面、个性都有，开孔",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50023914,
+                    "detailParams": {
+                        "picWidth": "3072",
+                        "itemId": "1102055426213",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/O1CN01zvkTHduwUXD6EitE_!!4611686018427386327-0-fleamarket.jpg",
+                        "imageInfos": "[{\"heightSize\":4096,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/O1CN01zvkTHduwUXD6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/O1CN01Az4mghwPObH6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN01teszTD3LRWD6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN01mLKyte8Z6iH6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/O1CN01q0HhgeqRqEG6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/O1CN01eHbW1duJ1cK6EitE_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":3072}]",
+                        "picHeight": "4096",
+                        "postInfo": "包邮",
+                        "soldPrice": "50",
+                        "title": "苹果iPhone 7 玫瑰金后壳总成带主板，只拆件儿用，回收"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1102055426213&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1102055426213",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "Apple/苹果"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "Apple/苹果"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "轻微使用痕迹"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "轻微使用痕迹"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "4人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "4人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"轻微使用痕迹\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"4人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 4096,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/O1CN01zvkTHduwUXD6EitE_!!4611686018427386327-0-fleamarket.jpg",
+                        "width": 3072
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "50"
+                    },
+                    "title": "苹果iPhone 7 玫瑰金后壳总成带主板，只拆件儿用，回收",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"轻微使用痕迹\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"4人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025413,
+                    "detailParams": {
+                        "picWidth": "3072",
+                        "itemId": "1052427550789",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01kMfPUN1wNANNH6kGa_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":4096,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01kMfPUN1wNANNH6kGa_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01jKIuPb1wNANMzzW6N_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":3071,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01GdVEMi1wNANNDSi1G_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":4095}]",
+                        "picHeight": "4096",
+                        "postInfo": "包邮",
+                        "soldPrice": "368",
+                        "title": "苏泊尔电热水瓶 型号：SW-50T302A 5L容量，全新未"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1052427550789&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1052427550789",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "SUPOR/苏泊尔"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "SUPOR/苏泊尔"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "全新"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "全新"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "273",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "未使用"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "未使用"
+                                            },
+                                            "arg1": "46_tag_r2_273"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "16人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "16人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"SUPOR/苏泊尔\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r2_273\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"未使用\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"16人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 4096,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01kMfPUN1wNANNH6kGa_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 3072
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "368"
+                    },
+                    "title": "苏泊尔电热水瓶 型号：SW-50T302A 5L容量，全新未",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"SUPOR/苏泊尔\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r2_273\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"未使用\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"16人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025386,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1099143355251",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i2/O1CN01Uvwwh42xz0K2b8N1_!!4611686018427386327-0-fleamarket.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/O1CN01Uvwwh42xz0K2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN01vk38CCKqgSB2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/O1CN01nILLuoFcHLI2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/O1CN01wyZ62EqCkFJ2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/O1CN01LFk9m37qd2K2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/O1CN016yljQcQOtLJ2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/O1CN01urcnkWcNZ9J2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/O1CN011WhrMPqRTuJ2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":781,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN01nmOiPWsD4GB2M1Zd_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1160}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "880",
+                        "title": "苹果iPhone Xs Max 256G 白色，爱思全绿换电"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1099143355251&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1099143355251",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "Apple/苹果"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "Apple/苹果"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "几乎全新"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "几乎全新"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "37",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "大陆国行"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "大陆国行"
+                                            },
+                                            "arg1": "46_tag_r2_37"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "2人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "2人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"几乎全新\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"2人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i2/O1CN01Uvwwh42xz0K2b8N1_!!4611686018427386327-0-fleamarket.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "880"
+                    },
+                    "title": "苹果iPhone Xs Max 256G 白色，爱思全绿换电",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"Apple/苹果\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"几乎全新\"}},{\"arg1\":\"46_tag_r2_37\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"大陆国行\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"2人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025387,
+                    "detailParams": {
+                        "picWidth": "3072",
+                        "itemId": "1052147679018",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01xWKDyX1wNANOt1OaI_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":4096,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01xWKDyX1wNANOt1OaI_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01iXNtew1wNANObknZo_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072}]",
+                        "picHeight": "4096",
+                        "postInfo": "包邮",
+                        "soldPrice": "70",
+                        "title": "LEMO航空连接器 FGG.2B.305.CLAD92Z（5"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1052147679018&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1052147679018",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "LEMO"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "LEMO"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "全新"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "全新"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "13人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "13人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"LEMO\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"13人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 4096,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01xWKDyX1wNANOt1OaI_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 3072
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "70"
+                    },
+                    "title": "LEMO航空连接器 FGG.2B.305.CLAD92Z（5",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"LEMO\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"全新\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"13人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025387,
+                    "detailParams": {
+                        "picWidth": "3072",
+                        "itemId": "1053893917855",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01O0bRzp1wNANOc3Odl_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":4096,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01O0bRzp1wNANOc3Odl_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01LEhwYS1wNANOkiVw6_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01MoWuJ91wNANOh8nkg_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01befaa61wNANOxSztM_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01OUuIJu1wNANOtM4Va_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01STnvBI1wNANOxny67_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01OYhcWL1wNANOwmBCU_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072}]",
+                        "picHeight": "4096",
+                        "postInfo": "包邮",
+                        "soldPrice": "70",
+                        "title": "雷莫原装LEMO 推拉自锁连接器短线9针，未使用，要的联系！"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1053893917855&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1053893917855",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {
+                            "r2": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "38",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "LEMO"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "LEMO"
+                                            },
+                                            "arg1": "46_tag_r2_38"
+                                        }
+                                    },
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "12",
+                                            "labelId": "36",
+                                            "lineHeight": "1.33",
+                                            "bold": "false",
+                                            "type": "gradientImageText",
+                                            "content": "几乎全新"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "几乎全新"
+                                            },
+                                            "arg1": "46_tag_r2_36"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "delimiterMarginRight": "4.5",
+                                    "delimiterWidth": "0.5",
+                                    "delimiterPosition": "between",
+                                    "delimiterColor": "#D6D6D6",
+                                    "delimiterHeight": "11",
+                                    "hasDelimiter": "true",
+                                    "delimiterMarginLeft": "4.5",
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            },
+                            "r3": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "color": "#999999",
+                                            "size": "11",
+                                            "labelId": "9",
+                                            "isStrikeThrough": "false",
+                                            "lineHeight": "1.5",
+                                            "bold": "false",
+                                            "type": "text",
+                                            "content": "2人想要",
+                                            "marginLeft": "2"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "2人想要"
+                                            },
+                                            "arg1": "46_tag_r3_9"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "false"
+                                }
+                            },
+                            "r1": {
+                                "tagList": [
+                                    {
+                                        "data": {
+                                            "marginRight": "4",
+                                            "labelId": "13",
+                                            "width": "28",
+                                            "type": "img",
+                                            "alignment": "middle",
+                                            "content": "freeShippingIcon",
+                                            "url": "https://gw.alicdn.com/imgextra/i1/O1CN017BILHl1VNARooBnhe_!!6000000002640-2-tps-84-60.png",
+                                            "height": "20"
+                                        },
+                                        "utParams": {
+                                            "args": {
+                                                "LabelSystem2.0": "1",
+                                                "content": "freeShippingIcon"
+                                            },
+                                            "arg1": "46_tag_r1_13"
+                                        }
+                                    }
+                                ],
+                                "config": {
+                                    "mutualLabelBizGroup": "true"
+                                }
+                            }
+                        },
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"LEMO\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"几乎全新\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"2人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 0,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 4096,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01O0bRzp1wNANOc3Odl_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 3072
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "70"
+                    },
+                    "title": "雷莫原装LEMO 推拉自锁连接器短线9针，未使用，要的联系！",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[{\"arg1\":\"46_tag_r2_38\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"LEMO\"}},{\"arg1\":\"46_tag_r2_36\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"几乎全新\"}},{\"arg1\":\"46_tag_r3_9\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"2人想要\"}},{\"arg1\":\"46_tag_r1_13\",\"args\":{\"LabelSystem2.0\":\"1\",\"content\":\"freeShippingIcon\"}}]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025386,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1109699080320",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN017TZxu2yMQgF2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN017TZxu2yMQgF2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN016L4TOnMXJkD2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1280,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01sw2vDiSQQsH1wqmG_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":960},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01Fz2SEiDJH9G2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN01gZHgoaVzvFF2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01CnQzEix1tzG2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "228",
+                        "title": "苹果iPhone X 64G 黑色插卡无信号wifi机，无面"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1109699080320&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1109699080320",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {},
+                        "serviceUtParams": "[]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 1,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i1/2222365006295/O1CN017TZxu2yMQgF2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "228"
+                    },
+                    "title": "苹果iPhone X 64G 黑色插卡无信号wifi机，无面",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50025445,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1105384154814",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01Yo27QicMGeK2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01Yo27QicMGeK2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i2/2222365006295/O1CN01GGDhq0cBhMC2b8N1_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":1280}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "3",
+                        "title": "伯希和PELLIOT露营口哨，全新未拆封，原包装在，橙色铝合"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1105384154814&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1105384154814",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {},
+                        "serviceUtParams": "[]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 1,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01Yo27QicMGeK2b8N1_!!4611686018427386327-0-xy_item.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "3"
+                    },
+                    "title": "伯希和PELLIOT露营口哨，全新未拆封，原包装在，橙色铝合",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            },
+            {
+                "cardData": {
+                    "auctionType": "b",
+                    "canAddSameShopBasket": false,
+                    "categoryId": 50023914,
+                    "detailParams": {
+                        "picWidth": "1280",
+                        "itemId": "1091811115841",
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/O1CN019x93XWzoH7J2b8N1_!!4611686018427386327-0-fleamarket.jpg",
+                        "imageInfos": "[{\"heightSize\":1707,\"major\":true,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN019x93XWzoH7J2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":1707,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/O1CN01Oro3iXw7KUF2b8N1_!!4611686018427386327-0-fleamarket.jpg\",\"videoCover\":false,\"widthSize\":1280},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01L1Tk0QWI7PL6EitE_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i4/2222365006295/O1CN01bQrZynFDTRI6EitE_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01b6GT2tQEfUD6EitE_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072},{\"heightSize\":4096,\"major\":false,\"type\":0,\"url\":\"http://img.alicdn.com/bao/uploaded/i3/2222365006295/O1CN01TUGXMCIbfjJ6EitE_!!4611686018427386327-0-xy_item.jpg\",\"videoCover\":false,\"widthSize\":3072}]",
+                        "picHeight": "1707",
+                        "postInfo": "包邮",
+                        "soldPrice": "45",
+                        "title": "苹果iPhone 5s 配件儿，配件儿，配件儿后壳总成带主板"
+                    },
+                    "detailUrl": "fleamarket://awesome_detail?itemId=1091811115841&hitNativeDetail=true&flutter=true&needNotPreGet=true",
+                    "id": "1091811115841",
+                    "itemLabelDataVO": {
+                        "labelBucketId": "11",
+                        "labelData": {},
+                        "serviceUtParams": "[]",
+                        "trackParams": {
+                            "zhimaOffline": "false",
+                            "labelBucketId": "11",
+                            "oldZhima": "false",
+                            "zhimaLogBucketId": "11",
+                            "labId": "2504"
+                        },
+                        "unShowLabelUtParams": "{}"
+                    },
+                    "itemStatus": 1,
+                    "picInfo": {
+                        "hasVideo": false,
+                        "height": 1707,
+                        "picUrl": "http://img.alicdn.com/bao/uploaded/i4/O1CN019x93XWzoH7J2b8N1_!!4611686018427386327-0-fleamarket.jpg",
+                        "width": 1280
+                    },
+                    "priceInfo": {
+                        "preText": "¥",
+                        "price": "45"
+                    },
+                    "title": "苹果iPhone 5s 配件儿，配件儿，配件儿后壳总成带主板",
+                    "trackParams": {
+                        "isShopUser": "0",
+                        "XyhBucketInfo": "db",
+                        "labelBucketId": "11",
+                        "serviceUtParams": "[]",
+                        "XyhBucketId": "1"
+                    }
+                },
+                "cardType": 1003
+            }
+        ],
+        "itemTopicList": [],
+        "needDecryptKeys": [],
+        "needDecryptKeysV2": [],
+        "nextPage": false,
+        "serverDecryptKeys": [],
+        "serverTime": "2026-12-31 16:28:31",
+        "topItem": {},
+        "totalCount": 0
+    },
+    "ret": [
+        "SUCCESS::调用成功"
+    ],
+    "traceId": "213e078d17987057112425741e1adf",
+    "v": "1.0"
+}

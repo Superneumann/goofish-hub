@@ -131,7 +131,7 @@ function findLastRiskCode(recentEvents, egressId) {
     }
     if (target) {
       const eventId = typeof event.egress_id === "string" ? event.egress_id.trim() : "";
-      if (eventId && eventId !== target) {
+      if (eventId !== target) {
         continue;
       }
     }
@@ -242,15 +242,16 @@ function getBannerSeverity(guard, nowMs) {
 
 function formatCountdown(targetMs, nowMs) {
   const expiredResult = { text: "00:00", remainingMs: 0, expired: true };
+  const resolvedNowMs = nowMs === undefined ? Date.now() : nowMs;
   if (
     typeof targetMs !== "number" ||
     !Number.isFinite(targetMs) ||
-    typeof nowMs !== "number" ||
-    !Number.isFinite(nowMs)
+    typeof resolvedNowMs !== "number" ||
+    !Number.isFinite(resolvedNowMs)
   ) {
     return expiredResult;
   }
-  const remainingMs = targetMs - nowMs;
+  const remainingMs = targetMs - resolvedNowMs;
   if (remainingMs <= 0) {
     return expiredResult;
   }

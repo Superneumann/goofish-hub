@@ -115,6 +115,8 @@ export interface GuardPolicy {
   detail_per_hour: number;
   detail_per_day: number;
   list_per_hour: number;
+  list_per_day?: number;
+  probe_ttl_sec?: number;
   max_ingest_batch: number;
 }
 
@@ -186,6 +188,145 @@ export interface GuardEgressProbePayload {
   ok: boolean;
   public_ip: string;
   meta?: Record<string, unknown>;
+}
+
+export interface WorkerVerifyState {
+  task_id: number;
+  state: string;
+  updated_at: string;
+}
+
+export interface WorkerOverview {
+  worker_id: string;
+  account: string | null;
+  egress_id: string | null;
+  version: string | null;
+  online: boolean;
+  effective_state: string;
+  verify_state: WorkerVerifyState | null;
+  last_seen: string | null;
+}
+
+export type TrendTab = "rising" | "demoted" | "stopped";
+
+export interface TrendPoint {
+  ts: number;
+  source: string;
+  egress_id: string | null;
+  action: string | null;
+  title: string;
+  price: number | null;
+  wantCnt: number | null;
+  browseCnt: number | null;
+  approx_capped: boolean;
+  status: string;
+}
+
+export interface TrendSubScores {
+  vel: number | null;
+  acc: number | null;
+  rel: number | null;
+  conv: number | null;
+}
+
+export interface TrendEval {
+  title?: string;
+  price?: number | null;
+  wantNow?: number | null;
+  browseNow?: number | null;
+  status?: string;
+  lastTs?: number;
+  lastSource?: string;
+  pointsCount: number;
+  projDelta24: number | null;
+  accel: number | null;
+  wbr24: number | null;
+  spanHours: number;
+  hourSpan: number[] | null;
+  subScores: TrendSubScores;
+  stage: string;
+  trendScore: number;
+  flags: string[];
+}
+
+export interface TrendItem {
+  item_id: string;
+  stage: string;
+  trendScore: number;
+  flags: string[];
+  title?: string;
+  price?: number | null;
+  wantNow?: number | null;
+  browseNow?: number | null;
+  status?: string;
+  lastTs?: number;
+  lastSource?: string;
+  pointsCount: number;
+  projDelta24: number | null;
+  accel: number | null;
+  wbr24: number | null;
+  spanHours: number;
+  hourSpan: number[] | null;
+  subScores: TrendSubScores;
+  pinned: boolean;
+  dismissed: boolean;
+  tier: string;
+}
+
+export interface TrendMark {
+  pinned: boolean;
+  dismissed: boolean;
+  tier: string;
+  reason?: string;
+  updatedAt?: string;
+}
+
+export interface TrendItemDetail {
+  item_id: string;
+  points: TrendPoint[];
+  eval: TrendEval | null;
+  mark: TrendMark | null;
+}
+
+export type TrendMarkActionType =
+  | "pin"
+  | "unpin"
+  | "dismiss"
+  | "restore"
+  | "to_draft"
+  | "open_link"
+  | "missed_hot";
+
+export interface TrendMarkAction {
+  item_id: string;
+  action: TrendMarkActionType;
+  reason?: string | null;
+  rank?: number | null;
+}
+
+export interface TrendMarkResult {
+  ok: boolean;
+  item_id: string;
+  tier: string;
+  pinned: boolean;
+  dismissed: boolean;
+}
+
+export interface TrendRankingParams {
+  tab?: TrendTab;
+  minPrice?: number;
+  maxPrice?: number;
+  minScore?: number;
+  limit?: number;
+  q?: string;
+}
+
+export interface TrendRebuildResult {
+  ok: boolean;
+  scannedLines: number;
+  corruptLines: number;
+  itemCount: number;
+  elapsedMs: number;
 }
 
 export class HubApiError extends Error {
@@ -369,7 +510,49 @@ export const hubApi = {
       token,
     }),
   getGuardOverview: () =>
-    requestJson<{ ok: boolean; guard: GuardOverviewResponse }>("/api/v1/guard/overview"),
+    requestJson<{ ok: boolean; guard: GuardOverviewResponse; workers?: WorkerOverview[] }>(
+      "/api/v1/guard/overview",
+    ),
+  getTrendsRanking: (params: TrendRankingParams = {}, token?: string) => {
+    const search = new URLSearchParams();
+    if (params.tab !== undefined) search.set("tab", params.tab);
+    if (params.minPrice !== undefined && Number.isFinite(params.minPrice)) {
+      search.set("minPrice", String(params.minPrice));
+    }
+    if (params.maxPrice !== undefined && Number.isFinite(params.maxPrice)) {
+      search.set("maxPrice", String(params.maxPrice));
+    }
+    if (params.minScore !== undefined && Number.isFinite(params.minScore)) {
+      search.set("minScore", String(params.minScore));
+    }
+    if (params.limit !== undefined && Number.isFinite(params.limit)) {
+      search.set("limit", String(params.limit));
+    }
+    if (params.q !== undefined && params.q.trim() !== "") {
+      search.set("q", params.q);
+    }
+    const query = search.toString();
+    return requestJson<{ ok: boolean; items: TrendItem[] }>(
+      `/api/v1/trends/ranking${query === "" ? "" : `?${query}`}`,
+      { token },
+    );
+  },
+  getTrendItemDetail: (itemId: string, token?: string) =>
+    requestJson<{ ok: boolean; item: TrendItemDetail }>(
+      `/api/v1/trends/items/${encodeURIComponent(itemId)}`,
+      { token },
+    ),
+  postTrendMark: (payload: TrendMarkAction, token?: string) =>
+    requestJson<TrendMarkResult>("/api/v1/trends/marks", {
+      method: "POST",
+      body: payload,
+      token,
+    }),
+  rebuildTrends: (token?: string) =>
+    requestJson<TrendRebuildResult>("/api/v1/trends/rebuild", {
+      method: "POST",
+      token,
+    }),
   setGuardKillSwitch: (enabled: boolean, reason: string | null, token?: string) =>
     requestJson<{ ok: boolean; global_guard: GuardGlobalState }>("/api/v1/guard/kill-switch", {
       method: "POST",

@@ -77,11 +77,11 @@ function resolveLoopbackBaseUrl(candidate, fallback, label) {
 function resolvePort(candidate) {
   if (typeof candidate === "string" && candidate.trim() !== "") {
     const parsed = Number(candidate.trim());
-    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) {
       return parsed;
     }
   }
-  if (typeof candidate === "number" && Number.isInteger(candidate) && candidate > 0 && candidate <= 65535) {
+  if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 && candidate <= 65535) {
     return candidate;
   }
   return DEFAULT_PORT;
@@ -140,13 +140,19 @@ export function loadHubConfig(env = process.env) {
     },
     guard: {
       ingestToken: readString(source, ["XY_INGEST_TOKEN"], ""),
+      hubToken: readString(source, ["XY_HUB_TOKEN", "XIANYU_HUB_AGENT_TOKEN"], ""),
       ipHashSalt: readString(source, ["XY_GUARD_IP_HASH_SALT"], ""),
-      detailPerHour: readInteger(source, ["XY_GUARD_DETAIL_PER_HOUR"], 25, { min: 1, max: 500 }),
-      detailPerDay: readInteger(source, ["XY_GUARD_DETAIL_PER_DAY"], 80, { min: 1, max: 5000 }),
+      detailPerHour: readInteger(source, ["XY_GUARD_DETAIL_PER_HOUR"], 15, { min: 1, max: 500 }),
+      detailPerDay: readInteger(source, ["XY_GUARD_DETAIL_PER_DAY"], 45, { min: 1, max: 5000 }),
       listPerHour: readInteger(source, ["XY_GUARD_LIST_PER_HOUR"], 20, { min: 1, max: 500 }),
+      listPerDay: readInteger(source, ["XY_GUARD_LIST_PER_DAY"], 120, { min: 1, max: 5000 }),
+      probeTtlSec: readInteger(source, ["XY_GUARD_PROBE_TTL_SEC"], 300, { min: 10, max: 3600 }),
       maxIngestBatch: readInteger(source, ["XY_GUARD_MAX_INGEST_BATCH"], 200, { min: 1, max: 1000 }),
       sellerEgressId: readString(source, ["XY_GUARD_SELLER_EGRESS_ID"], "egress-seller-default"),
       monitorEgressId: readString(source, ["XY_GUARD_MONITOR_EGRESS_ID"], "egress-monitor-default"),
+    },
+    trends: {
+      indexFlushDebounceMs: readInteger(source, ["XY_TRENDS_FLUSH_DEBOUNCE_MS"], 2000, { min: 0, max: 60000 }),
     },
   };
 }

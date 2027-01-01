@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>闲鱼采集扩展配置</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      max-width: 560px;
+      margin: 24px auto;
+      padding: 0 16px;
+      color: #1f2328;
+      background: #ffffff;
+      font-size: 14px;
+    }
+    h1 { font-size: 18px; margin-bottom: 4px; }
+    .hint { color: #6b7280; margin-top: 0; margin-bottom: 20px; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      font-size: 14px;
+    }
+    input:focus { outline: none; border-color: #2563eb; }
+    .actions { display: flex; align-items: center; gap: 12px; margin-top: 18px; }
+    button {
+      padding: 8px 18px;
+      border: none;
+      border-radius: 6px;
+      background: #2563eb;
+      color: #ffffff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    #status { color: #6b7280; }
+  </style>
+</head>
+<body>
+  <h1>闲鱼采集扩展配置</h1>
+  <p class="hint">配置仅保存在本机浏览器扩展存储中，不会上传至第三方。</p>
+  <form id="config-form">
+    <div class="field">
+      <label for="hubBase">Hub 地址</label>
+      <input id="hubBase" name="hubBase" type="text" placeholder="http://127.0.0.1:18780">
+    </div>
+    <div class="field">
+      <label for="workerId">Worker 标识</label>
+      <input id="workerId" name="workerId" type="text" placeholder="worker-01">
+    </div>
+    <div class="field">
+      <label for="egressId">出口标识</label>
+      <input id="egressId" name="egressId" type="text" placeholder="egress-cellular-01">
+    </div>
+    <div class="field">
+      <label for="workerToken">Worker Token</label>
+      <input id="workerToken" name="workerToken" type="password" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="hubToken">Hub Token</label>
+      <input id="hubToken" name="hubToken" type="password" autocomplete="off">
+    </div>
+    <div class="actions">
+      <button type="submit">保存配置</button>
+      <span id="status" role="status"></span>
+    </div>
+  </form>
+  <script src="options.js"></script>
+</body>
+</html>

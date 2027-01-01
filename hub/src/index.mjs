@@ -15,7 +15,10 @@ import { createPricingAgentService } from "./services/pricing-agent.mjs";
 import { createOpsEnhancer } from "./services/ops-enhancer.mjs";
 import { createListingDraftService } from "./services/listing-draft-service.mjs";
 import { createRiskGuardService } from "./services/risk-guard.mjs";
+import { createTrendsService } from "./services/trends.mjs";
+import { createTaskQueue } from "./services/task-queue.mjs";
 import { createHubServer } from "./server.mjs";
+import { createOpsLogger } from "./ops-logger.mjs";
 
 function log(event, detail) {
   const record = {
@@ -30,8 +33,23 @@ function log(event, detail) {
 export function buildHub(env) {
   const config = loadHubConfig(env);
   const store = createJsonStore(config.dataDir);
-  const monitorAdapter = createMonitorAdapter({ store });
-  const riskGuard = createRiskGuardService({ store, config, dataDir: config.dataDir });
+  const opsLogger = createOpsLogger({
+    project: "xianyu-hub",
+    logDir: path.join(config.dataDir, "logs"),
+  });
+  const monitorAdapter = createMonitorAdapter({ store, opsLogger });
+  const trendsService = createTrendsService({
+    dataDir: path.join(config.dataDir, "trends"),
+    indexFlushDebounceMs: config.trends?.indexFlushDebounceMs ?? 0,
+    opsLogger,
+  });
+  const taskQueue = createTaskQueue({ dataDir: config.dataDir });
+  const riskGuard = createRiskGuardService({
+    store,
+    config,
+    dataDir: config.dataDir,
+    trendsService,
+  });
 
   const llmClient = createOpenAiCompatibleClient({
     baseUrl: config.llm.baseUrl,
@@ -94,8 +112,10 @@ export function buildHub(env) {
     captchaSolverAdapter,
     listingDraftService,
     riskGuard,
+    trendsService,
+    taskQueue,
   });
-  return { hub, config, listingAdapter };
+  return { hub, config, listingAdapter, riskGuard, trendsService, taskQueue, opsLogger };
 }
 
 async function main() {
@@ -103,7 +123,7 @@ async function main() {
   if (dotenvResult.loaded) {
     log("dotenv_loaded", { appliedCount: dotenvResult.keys.length });
   }
-  const { hub, config, listingAdapter } = buildHub(process.env);
+  const { hub, config, listingAdapter, trendsService, opsLogger } = buildHub(process.env);
   let shuttingDown = false;
 
   async function shutdown(signal) {
@@ -120,7 +140,13 @@ async function main() {
     forceExit.unref();
 
     try {
+      if (trendsService && typeof trendsService.flushIndexSync === "function") {
+        trendsService.flushIndexSync();
+      }
       await hub.stop();
+      if (opsLogger && typeof opsLogger.flush === "function") {
+        await opsLogger.flush();
+      }
       log("shutdown_completed", { signal });
       process.exit(0);
     } catch (error) {

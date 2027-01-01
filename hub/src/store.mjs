@@ -69,6 +69,33 @@ async function readJsonFile(filePath, fallback) {
 
 let tmpCounter = 0;
 
+const ATOMIC_RETRY_DELAYS_MS = [50, 150, 400];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableRenameError(error) {
+  return Boolean(error && (error.code === "EPERM" || error.code === "EBUSY"));
+}
+
+async function renameWithRetry(tmpPath, filePath) {
+  let lastError;
+  for (let attempt = 0; attempt <= ATOMIC_RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      await fs.rename(tmpPath, filePath);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableRenameError(error) || attempt === ATOMIC_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      await sleep(ATOMIC_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+  throw lastError;
+}
+
 async function writeJsonAtomic(filePath, data) {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
@@ -76,8 +103,14 @@ async function writeJsonAtomic(filePath, data) {
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${tmpCounter}.tmp`;
   const serialized = `${JSON.stringify(data, null, 2)}\n`;
   try {
-    await fs.writeFile(tmpPath, serialized, "utf8");
-    await fs.rename(tmpPath, filePath);
+    const handle = await fs.open(tmpPath, "w");
+    try {
+      await handle.writeFile(serialized, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await renameWithRetry(tmpPath, filePath);
   } catch (error) {
     try {
       await fs.unlink(tmpPath);
