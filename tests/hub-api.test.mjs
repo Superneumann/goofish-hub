@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { createHubServer } from "../hub/src/server.mjs";
 import { createMonitorAdapter } from "../hub/src/adapters/monitor-adapter.mjs";
+import { createOpsLogger } from "../hub/src/ops-logger.mjs";
 
 const AGENT_TOKEN = "Bearer test-token";
 const WEBHOOK_SIGNATURE = "sig-ok";
@@ -373,4 +374,60 @@ test("monitor-adapter 接收 null、空串与布尔价格时归一化为 null", 
   assert.equal(valid.price, 12.5);
   assert.equal(appended.length, 6);
   assert.ok(appended.every((entry) => entry.channel === "monitor"));
+});
+
+test("monitor-adapter 接入 opsLogger.track 并在兜底前统计原始字段命中率与错误画像", async () => {
+  const dir = createTempDir();
+  try {
+    const logDir = path.join(dir, "logs");
+    const opsLogger = createOpsLogger({ project: "xianyu-hub", logDir });
+    const monitorAdapter = createMonitorAdapter({
+      opsLogger,
+      store: {
+        async appendEvent(_channel, event) {
+          return event;
+        },
+        async listEvents() {
+          return [];
+        },
+      },
+    });
+
+    const normalized = await monitorAdapter.handleWebhook({
+      item_id: "xy-item-1",
+      title: "闲鱼测试商品",
+      price: 0,
+    });
+    assert.ok(normalized.receivedAt);
+
+    await assert.rejects(
+      () => monitorAdapter.handleWebhook({}),
+      (err) => err && err.statusCode === 400
+    );
+
+    await opsLogger.flush();
+    const now = new Date();
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const raw = fs.readFileSync(path.join(logDir, `telemetry-${monthKey}.jsonl`), "utf8");
+    const lines = raw.trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(lines.length, 2);
+
+    assert.equal(lines[0].v, 1);
+    assert.equal(lines[0].module, "monitor-adapter");
+    assert.equal(lines[0].op, "normalizePayload");
+    assert.equal(lines[0].ok, true);
+    assert.equal(lines[0].traceId, "xy-item-1");
+    assert.deepEqual(lines[0].fields, {
+      checked: 6,
+      hit: 3,
+      missing: ["keyword", "url", "receivedAt"],
+      hitRate: 0.5,
+    });
+
+    assert.equal(lines[1].ok, false);
+    assert.equal(lines[1].errorType, "Error");
+    assert.match(lines[1].errorMessage, /title or item_id/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
