@@ -377,3 +377,35 @@ test("对抗回归：原型键 item_id/seller_id 被拒收不写盘，且 batch_
   assert.deepEqual(cache.get("k2", 12_000), { n: 2 });
   assert.equal(cache.size(), 2);
 });
+
+test("cover_dhash 归一不拒收：合法大写空白归一为小写入库，非法/空/数字安全归一为 null 不拒收整条快照", async (t) => {
+  const ctx = await startHub(t);
+  const nowMs = Date.now();
+  const res = await rawHttp(ctx.port, {
+    headers: { "content-type": "application/json", "x-hub-token": HUB_TOKEN },
+    body: JSON.stringify({
+      batch_id: "batch-dhash-normalize-1",
+      source_origin: "self_worker",
+      items: [
+        validItem("dh-valid", nowMs - 5000, { cover_dhash: "  A1B2C3D4E5F60718  " }),
+        validItem("dh-invalid", nowMs - 4000, { cover_dhash: "not-hex-dhash" }),
+        validItem("dh-empty", nowMs - 3000, { cover_dhash: "" }),
+        validItem("dh-num", nowMs - 2000, { cover_dhash: 123456789 }),
+      ],
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.accepted, 4);
+  assert.equal(res.json.rejected.length, 0);
+
+  const validSeries = ctx.snapshotStore.getItemSeries("item-batch-dh-valid", 0);
+  assert.equal(validSeries.length, 1);
+  assert.equal(validSeries[0].cover_dhash, "a1b2c3d4e5f60718");
+
+  for (const id of ["item-batch-dh-invalid", "item-batch-dh-empty", "item-batch-dh-num"]) {
+    const series = ctx.snapshotStore.getItemSeries(id, 0);
+    assert.equal(series.length, 1);
+    assert.equal(series[0].cover_dhash ?? null, null);
+  }
+});

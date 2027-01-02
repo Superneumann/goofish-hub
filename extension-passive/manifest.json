@@ -6,10 +6,12 @@
   "permissions": ["storage"],
   "host_permissions": [
     "https://*.goofish.com/*",
-    "http://127.0.0.1:18780/*"
+    "http://127.0.0.1:18780/*",
+    "https://*.alicdn.com/*"
   ],
   "background": {
-    "service_worker": "sw.js"
+    "service_worker": "sw.js",
+    "type": "module"
   },
   "content_scripts": [
     {

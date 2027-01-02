@@ -653,3 +653,181 @@ test("P1-2 & P2-4 回归：SQLite 后端写入快照后 POST /api/v1/trends/rebu
     }
   }
 });
+
+test("cover_dhash 旧库平滑升级：无 cover_dhash 列的 snapshots/item_states 自动 ALTER TABLE 补列、历史行可读且防 null 覆盖幂等", () => {
+  const dir = mkTmpDir();
+  const dbPath = path.join(dir, "snapshots.sqlite");
+  const legacyDb = new DatabaseSync(dbPath);
+  try {
+    legacyDb.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT NOT NULL,
+        seller_id TEXT,
+        source_origin TEXT NOT NULL,
+        source_kind TEXT NOT NULL,
+        keyword TEXT,
+        captured_at INTEGER NOT NULL,
+        price REAL,
+        want_cnt INTEGER,
+        browse_cnt INTEGER,
+        approx_capped INTEGER NOT NULL DEFAULT 0,
+        title TEXT,
+        status TEXT NOT NULL DEFAULT 'unknown',
+        images_json TEXT
+      );
+      CREATE INDEX idx_snapshots_item_time ON snapshots (item_id, captured_at);
+      CREATE INDEX idx_snapshots_seller_time ON snapshots (seller_id, captured_at);
+      CREATE INDEX idx_snapshots_captured_at ON snapshots (captured_at);
+      CREATE TABLE item_states (
+        item_id TEXT PRIMARY KEY,
+        seller_id TEXT,
+        first_seen_at INTEGER NOT NULL,
+        last_list_at INTEGER,
+        last_detail_at INTEGER,
+        last_seller_list_at INTEGER,
+        last_status TEXT NOT NULL DEFAULT 'unknown',
+        last_price REAL,
+        approx_capped INTEGER NOT NULL DEFAULT 0,
+        title TEXT,
+        last_captured_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_item_states_seller_seen ON item_states (seller_id, first_seen_at);
+      PRAGMA user_version = 1;
+    `);
+    legacyDb
+      .prepare(
+        `INSERT INTO snapshots (item_id, seller_id, source_origin, source_kind, keyword, captured_at, price, want_cnt, browse_cnt, approx_capped, title, status, images_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        "legacy-dh-1",
+        "seller-legacy",
+        "self_worker",
+        "seller_list",
+        null,
+        BASE_TS,
+        59.9,
+        10,
+        null,
+        0,
+        "旧版商品",
+        "onsale",
+        null,
+      );
+    legacyDb
+      .prepare(
+        `INSERT INTO item_states (item_id, seller_id, first_seen_at, last_list_at, last_detail_at, last_seller_list_at, last_status, last_price, approx_capped, title, last_captured_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        "legacy-dh-1",
+        "seller-legacy",
+        BASE_TS,
+        BASE_TS,
+        null,
+        BASE_TS,
+        "onsale",
+        59.9,
+        0,
+        "旧版商品",
+        BASE_TS,
+      );
+  } finally {
+    legacyDb.close();
+  }
+
+  let store = createSqliteSnapshotStore({ dbPath });
+  let reopened = null;
+  try {
+    const probeDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const snapCols = probeDb.prepare(`PRAGMA table_info("snapshots")`).all().map((c) => c.name);
+      const stateCols = probeDb.prepare(`PRAGMA table_info("item_states")`).all().map((c) => c.name);
+      assert.ok(snapCols.includes("cover_dhash"));
+      assert.ok(stateCols.includes("cover_dhash"));
+    } finally {
+      probeDb.close();
+    }
+
+    const legacyState = store.getDedupeState("legacy-dh-1");
+    assert.ok(legacyState);
+    assert.equal(legacyState.first_seen_at, BASE_TS);
+    assert.equal(legacyState.last_price, 59.9);
+    assert.deepEqual(Object.keys(legacyState).sort(), [
+      "approx_capped",
+      "first_seen_at",
+      "last_detail_at",
+      "last_list_at",
+      "last_price",
+      "last_status",
+    ]);
+    const legacySeries = store.getItemSeries("legacy-dh-1", 0);
+    assert.equal(legacySeries.length, 1);
+    assert.equal(legacySeries[0].price, 59.9);
+    assert.equal(legacySeries[0].cover_dhash ?? null, null);
+    const legacyItems = store.getSellerItems("seller-legacy", BASE_TS);
+    assert.equal(legacyItems.length, 1);
+    assert.equal(legacyItems[0].cover_dhash ?? null, null);
+
+    const baseFields = {
+      item_id: "legacy-dh-1",
+      seller_id: "seller-legacy",
+      want_cnt: 10,
+      browse_cnt: null,
+      approx_capped: false,
+      source_kind: "seller_list",
+      source_origin: "self_worker",
+      keyword: null,
+      title: "旧版商品",
+      status: "onsale",
+    };
+
+    const r1 = store.appendBatch([
+      {
+        ...baseFields,
+        captured_at: BASE_TS + 40 * MIN_MS,
+        price: 55,
+        cover_dhash: "  ABCDEF0123456789  ",
+      },
+    ]);
+    assert.equal(r1.accepted, 1);
+    assert.equal(store.getSellerItems("seller-legacy", BASE_TS)[0].cover_dhash, "abcdef0123456789");
+    assert.equal(
+      store.getItemSeries("legacy-dh-1", BASE_TS + 40 * MIN_MS)[0].cover_dhash,
+      "abcdef0123456789",
+    );
+
+    const r2 = store.appendBatch([
+      {
+        ...baseFields,
+        captured_at: BASE_TS + 80 * MIN_MS,
+        price: 54,
+        cover_dhash: null,
+      },
+    ]);
+    assert.equal(r2.accepted, 1);
+    assert.equal(store.getSellerItems("seller-legacy", BASE_TS)[0].cover_dhash, "abcdef0123456789");
+
+    const r3 = store.appendBatch([
+      {
+        ...baseFields,
+        captured_at: BASE_TS + 120 * MIN_MS,
+        price: 53,
+      },
+    ]);
+    assert.equal(r3.accepted, 1);
+    assert.equal(store.getSellerItems("seller-legacy", BASE_TS)[0].cover_dhash, "abcdef0123456789");
+
+    store.close();
+    store = null;
+
+    // 再次打开库幂等不报错，已写入的 cover_dhash 仍可读
+    reopened = createSqliteSnapshotStore({ dbPath });
+    assert.equal(reopened.getSellerItems("seller-legacy", BASE_TS)[0].cover_dhash, "abcdef0123456789");
+    assert.equal(reopened.getItemSeries("legacy-dh-1", 0).length, 4);
+  } finally {
+    store?.close();
+    reopened?.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

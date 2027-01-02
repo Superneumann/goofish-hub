@@ -200,6 +200,22 @@
     if (wantParsed.approx_capped || browseParsed.approx_capped || raw.approx_capped === true) {
       normalized.approx_capped = true;
     }
+    var rawPic =
+      typeof raw.picUrl === "string"
+        ? raw.picUrl
+        : raw.picInfo && typeof raw.picInfo.picUrl === "string"
+          ? raw.picInfo.picUrl
+          : typeof raw.cover_url === "string"
+            ? raw.cover_url
+            : Array.isArray(raw.images) && typeof raw.images[0] === "string"
+              ? raw.images[0]
+              : "";
+    if (rawPic) {
+      var trimmedPic = rawPic.trim();
+      if (/^(?:https?:)?\/\//i.test(trimmedPic) && trimmedPic.length <= 512) {
+        normalized.picUrl = trimmedPic;
+      }
+    }
     return normalized;
   }
 

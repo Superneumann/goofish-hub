@@ -14,7 +14,13 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createSnapshotStore } from '../snapshot-store.mjs';
 import { SNAPSHOT_BACKEND_SYMBOL, SNAPSHOT_WINDOW_ITEMS_SYMBOL } from '../snapshot-store-common.mjs';
-import { DEFAULT_STOP_WORDS, extractResonanceTokens, jaccardSimilarity } from '../text-utils.mjs';
+import {
+  DEFAULT_STOP_WORDS,
+  extractResonanceTokens,
+  hammingDistance64,
+  jaccardSimilarity,
+  normalizeDhash,
+} from '../text-utils.mjs';
 
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -98,6 +104,7 @@ export const TREND_DEFAULTS = {
     priceDiffMax: 0.25,
     minSellers: 2,
     stopWords: DEFAULT_STOP_WORDS,
+    imageMaxHamming: 6,
   },
 };
 
@@ -801,6 +808,9 @@ export function computeResonanceClusters({
   const priceDiffMax = isNum(cfg.priceDiffMax) && cfg.priceDiffMax >= 0 ? cfg.priceDiffMax : 0.25;
   const minSellers = isNum(cfg.minSellers) && cfg.minSellers >= 2 ? Math.trunc(cfg.minSellers) : 2;
   const stopWords = Array.isArray(cfg.stopWords) && cfg.stopWords.length > 0 ? cfg.stopWords : DEFAULT_STOP_WORDS;
+  const imageMaxHamming = Number.isInteger(cfg.imageMaxHamming)
+    ? Math.max(0, Math.min(16, cfg.imageMaxHamming))
+    : 6;
 
   const windowMs = windowHours * HOUR_MS;
   const sinceMs = nowMs - windowMs;
@@ -835,7 +845,8 @@ export function computeResonanceClusters({
 
       const title = item.title || '';
       const tokens = extractResonanceTokens(title, stopWords);
-      if (tokens.size === 0) continue;
+      const normalizedDhash = normalizeDhash(item.cover_dhash);
+      if (tokens.size === 0 && normalizedDhash === null) continue;
 
       const candidate = {
         item_id: item.item_id,
@@ -846,6 +857,7 @@ export function computeResonanceClusters({
         want_cnt: isNum(item.want_cnt) ? item.want_cnt : null,
         first_seen_at: dedupeState.first_seen_at,
         cover_dhash: item.cover_dhash ?? null,
+        normalized_dhash: normalizedDhash,
         tokens,
       };
 
@@ -863,7 +875,7 @@ export function computeResonanceClusters({
   for (const [cat, items] of byCategory.entries()) {
     if (items.length < minSellers) continue;
 
-    // 建图：仅同赛道、不同 seller_id、Jaccard >= jaccardMin 且对称价差 <= priceDiffMax
+    // 建图：仅同赛道、不同 seller_id、对称价差 <= priceDiffMax，且文本 Jaccard 或图像汉明距离至少一路命中
     const adj = Array.from({ length: items.length }, () => []);
     for (let i = 0; i < items.length; i += 1) {
       for (let j = i + 1; j < items.length; j += 1) {
@@ -876,11 +888,17 @@ export function computeResonanceClusters({
         const priceDiff = Math.abs(a.price - b.price) / maxP;
         if (priceDiff > priceDiffMax) continue;
 
-        const sim = jaccardSimilarity(a.tokens, b.tokens);
-        if (sim < jaccardMin) continue;
+        const sim = a.tokens.size > 0 && b.tokens.size > 0 ? jaccardSimilarity(a.tokens, b.tokens) : 0;
+        const textMatched = sim >= jaccardMin;
+        const dist =
+          a.normalized_dhash !== null && b.normalized_dhash !== null
+            ? hammingDistance64(a.normalized_dhash, b.normalized_dhash)
+            : null;
+        const imageMatched = dist !== null && dist <= imageMaxHamming;
+        if (!textMatched && !imageMatched) continue;
 
-        adj[i].push({ to: j, sim });
-        adj[j].push({ to: i, sim });
+        adj[i].push({ to: j, sim, dist, textMatched, imageMatched });
+        adj[j].push({ to: i, sim, dist, textMatched, imageMatched });
       }
     }
 
@@ -893,18 +911,28 @@ export function computeResonanceClusters({
       visited[start] = 1;
       const compIndices = [];
       let maxJaccard = 0;
+      let hasTextEdge = false;
+      let hasImageEdge = false;
+      let minHamming = null;
 
       while (queue.length > 0) {
         const cur = queue.shift();
         compIndices.push(cur);
         for (const edge of adj[cur]) {
           if (edge.sim > maxJaccard) maxJaccard = edge.sim;
+          if (edge.textMatched) hasTextEdge = true;
+          if (edge.imageMatched) hasImageEdge = true;
+          if (edge.imageMatched && edge.dist !== null) {
+            if (minHamming === null || edge.dist < minHamming) minHamming = edge.dist;
+          }
           if (!visited[edge.to]) {
             visited[edge.to] = 1;
             queue.push(edge.to);
           }
         }
       }
+
+      const matchMode = hasTextEdge && hasImageEdge ? 'both' : hasImageEdge ? 'image' : 'text';
 
       const members = compIndices.map((idx) => items[idx]);
       const distinctSellers = new Set(members.map((m) => m.seller_id));
@@ -920,6 +948,8 @@ export function computeResonanceClusters({
         seller_count: distinctSellers.size,
         item_count: members.length,
         max_jaccard: roundTo(maxJaccard, 4),
+        match_mode: matchMode,
+        min_hamming: minHamming,
         price_range: {
           min: Math.min(...prices),
           max: Math.max(...prices),
@@ -937,13 +967,19 @@ export function computeResonanceClusters({
     }
   }
 
-  clusters.sort(
-    (a, b) =>
+  clusters.sort((a, b) => {
+    const base =
       b.seller_count - a.seller_count ||
-      b.max_jaccard - a.max_jaccard ||
+      b.max_jaccard - a.max_jaccard;
+    if (base !== 0) return base;
+    const hamA = a.min_hamming ?? 999;
+    const hamB = b.min_hamming ?? 999;
+    if (hamA !== hamB) return hamA - hamB;
+    return (
       b.item_count - a.item_count ||
-      a.cluster_id.localeCompare(b.cluster_id),
-  );
+      a.cluster_id.localeCompare(b.cluster_id)
+    );
+  });
   return clusters;
 }
 
@@ -1260,6 +1296,7 @@ export class TrendsService {
         status: rawStatus,
         rawStatus,
         publish_or_polish_ts: isNum(raw.publish_or_polish_ts) ? raw.publish_or_polish_ts : null,
+        cover_dhash: normalizeDhash(raw.cover_dhash),
       };
       preparedRows.push(row);
       const key = `${itemId}|${ts}`;

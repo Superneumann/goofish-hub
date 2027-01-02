@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+import { createPassiveRuntime } from "../extension-passive/sw.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const EXT_DIR = path.join(ROOT, "extension-passive");
@@ -125,8 +126,13 @@ test("manifest keeps MV3 minimal permissions and dual-world scripts", () => {
   const manifest = JSON.parse(readExtensionFile("manifest.json"));
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.permissions, ["storage"]);
-  assert.deepEqual(manifest.host_permissions, ["https://*.goofish.com/*", "http://127.0.0.1:18780/*"]);
+  assert.deepEqual(manifest.host_permissions, [
+    "https://*.goofish.com/*",
+    "http://127.0.0.1:18780/*",
+    "https://*.alicdn.com/*",
+  ]);
   assert.equal(manifest.background.service_worker, "sw.js");
+  assert.equal(manifest.background.type, "module");
   const mainScript = manifest.content_scripts.find((entry) => entry.js.includes("main-hook.js"));
   const bridgeScript = manifest.content_scripts.find((entry) => entry.js.includes("isolated-bridge.js"));
   assert.equal(mainScript.world, "MAIN");
@@ -468,37 +474,27 @@ function loadServiceWorker({ fetchImpl, storageData = {}, getImpl, now } = {}) {
     },
   };
 
-  const sandbox = {
-    chrome,
-    console,
-    fetch: fetchImpl || (() => Promise.resolve({ status: 200, ok: true })),
-    setTimeout(fn, delay) {
+  const runtime = createPassiveRuntime({
+    chromeApi: chrome,
+    fetchImpl: fetchImpl || (() => Promise.resolve({ status: 200, ok: true })),
+    setTimeoutImpl(fn, delay) {
       const id = nextTimerId;
       nextTimerId += 1;
       timers.push({ id, fn, delay, ran: false });
       return id;
     },
-    clearTimeout(id) {
+    clearTimeoutImpl(id) {
       const target = timers.find((timer) => timer.id === id);
       if (target) {
         target.cleared = true;
       }
     },
-    Date: now ? { now } : Date,
-    Promise,
-    JSON,
-    Object,
-    Array,
-    Number,
-    String,
-    isFinite,
-  };
-  vm.createContext(sandbox);
-  vm.runInContext(readExtensionFile("sw.js"), sandbox, { filename: "sw.js" });
+    nowFn: now || (() => Date.now()),
+  });
 
   return {
     chrome,
-    sandbox,
+    runtime,
     store,
     storageSets,
     messageListeners,

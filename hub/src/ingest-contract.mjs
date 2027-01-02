@@ -6,6 +6,8 @@
  * - 红线：严禁将缺失的 price / want_cnt / browse_cnt 静默填 0
  */
 
+import { normalizeDhash } from "./text-utils.mjs";
+
 export const VALID_SOURCE_ORIGINS = new Set([
   "self_passive",
   "self_worker",
@@ -41,7 +43,6 @@ const MAX_TITLE_LEN = 200;
 const MAX_BATCH_ID_LEN = 128;
 const MAX_IMAGES_LEN = 30;
 const MAX_IMAGE_URL_LEN = 1024;
-const MAX_DHASH_LEN = 128;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 const hasOwn = (obj, key) => Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
@@ -217,14 +218,8 @@ export function validateIngestItem(
     images = cleaned;
   }
 
-  // 选传：cover_dhash（字符串）
-  let coverDhash = null;
-  if (raw.cover_dhash !== undefined && raw.cover_dhash !== null) {
-    if (typeof raw.cover_dhash !== "string" || raw.cover_dhash.trim() === "") {
-      return { ok: false, item_id: itemId, reason: "invalid_cover_dhash" };
-    }
-    coverDhash = raw.cover_dhash.trim().slice(0, MAX_DHASH_LEN);
-  }
+  // 选传：cover_dhash（64 位 dHash，缺失/非法一律安全归一为 null，不整条拒收）
+  const coverDhash = normalizeDhash(raw.cover_dhash);
 
   const normalized = {
     item_id: itemId,
@@ -239,9 +234,9 @@ export function validateIngestItem(
     keyword,
     title,
     status,
+    cover_dhash: coverDhash,
   };
   if (images !== undefined) normalized.images = images;
-  if (coverDhash !== null) normalized.cover_dhash = coverDhash;
 
   return { ok: true, item: normalized };
 }

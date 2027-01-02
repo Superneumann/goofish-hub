@@ -486,3 +486,92 @@ test("[FileSnapshotStore] 对抗回归：NDJSON 与 snapshot-state.json 间崩�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const backend of BACKENDS) {
+  test(`[${backend.name}] cover_dhash 归一写入与防 null/缺失覆盖：跨窗、重启、pruneBefore 后仍保留原 64 位 dHash`, () => {
+    const dir = mkTmpDir();
+    let store = backend.create(dir);
+    let reopened = null;
+    const t0 = BASE_TS;
+    try {
+      const firstWrite = store.appendBatch([
+        makeRec({
+          item_id: "dh-1",
+          seller_id: "s-dh",
+          captured_at: t0,
+          price: 50,
+          cover_dhash: "  A1B2C3D4E5F60718  ",
+        }),
+      ]);
+      assert.equal(firstWrite.accepted, 1);
+
+      const items1 = store.getSellerItems("s-dh", t0);
+      assert.equal(items1.length, 1);
+      assert.equal(items1[0].cover_dhash, "a1b2c3d4e5f60718");
+
+      // getDedupeState 严格保持既有 6 字段摘要，不新增 cover_dhash
+      assert.deepEqual(Object.keys(store.getDedupeState("dh-1")).sort(), [
+        "approx_capped",
+        "first_seen_at",
+        "last_detail_at",
+        "last_list_at",
+        "last_price",
+        "last_status",
+      ]);
+
+      // 窗外 price 变化 + cover_dhash: null 入库，不得以 null 覆盖
+      const nullWrite = store.appendBatch([
+        makeRec({
+          item_id: "dh-1",
+          seller_id: "s-dh",
+          captured_at: t0 + 40 * MIN_MS,
+          price: 45,
+          cover_dhash: null,
+        }),
+      ]);
+      assert.equal(nullWrite.accepted, 1);
+      assert.equal(store.getSellerItems("s-dh", t0)[0].cover_dhash, "a1b2c3d4e5f60718");
+
+      // 缺失 cover_dhash 再次写入，仍保留原值
+      const missingWrite = store.appendBatch([
+        makeRec({
+          item_id: "dh-1",
+          seller_id: "s-dh",
+          captured_at: t0 + 80 * MIN_MS,
+          price: 44,
+        }),
+      ]);
+      assert.equal(missingWrite.accepted, 1);
+      assert.equal(store.getSellerItems("s-dh", t0)[0].cover_dhash, "a1b2c3d4e5f60718");
+
+      store.close();
+      store = null;
+
+      // 重启后仍保留
+      reopened = backend.create(dir);
+      assert.equal(reopened.getSellerItems("s-dh", t0)[0].cover_dhash, "a1b2c3d4e5f60718");
+
+      // pruneBefore 清理早期带 dhash 原始点，最新点无 dhash 时回退去重态摘要
+      const pruneRes = reopened.pruneBefore(t0 + 80 * MIN_MS);
+      assert.ok(pruneRes.pruned >= 2);
+      assert.equal(reopened.getSellerItems("s-dh", t0)[0].cover_dhash, "a1b2c3d4e5f60718");
+
+      // 后续传入新的合法 64 位 dHash 可正常覆盖更新
+      const newDhashWrite = reopened.appendBatch([
+        makeRec({
+          item_id: "dh-1",
+          seller_id: "s-dh",
+          captured_at: t0 + 120 * MIN_MS,
+          price: 44,
+          cover_dhash: "0011223344556677",
+        }),
+      ]);
+      assert.equal(newDhashWrite.accepted, 1);
+      assert.equal(reopened.getSellerItems("s-dh", t0)[0].cover_dhash, "0011223344556677");
+    } finally {
+      store?.close();
+      reopened?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

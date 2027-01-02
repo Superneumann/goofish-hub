@@ -155,9 +155,11 @@ function mergeLegacyItemStates(sourceDir, targetDbPath) {
         last_price,
         approx_capped,
         title,
+        cover_dhash,
         last_captured_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(item_id) DO UPDATE SET
+        cover_dhash = COALESCE(item_states.cover_dhash, excluded.cover_dhash),
         first_seen_at = MIN(item_states.first_seen_at, excluded.first_seen_at),
         seller_id = COALESCE(item_states.seller_id, excluded.seller_id),
         last_list_at = CASE
@@ -203,6 +205,10 @@ function mergeLegacyItemStates(sourceDir, targetDbPath) {
         const lastPrice = isFiniteNum(st.last_price) ? st.last_price : null;
         const approxCapped = st.approx_capped ? 1 : 0;
         const title = typeof st.title === "string" ? st.title.slice(0, 200) : "";
+        const coverDhash =
+          typeof st.cover_dhash === "string" && st.cover_dhash.trim() !== ""
+            ? st.cover_dhash
+            : null;
 
         stmtMerge.run(
           itemId,
@@ -215,6 +221,7 @@ function mergeLegacyItemStates(sourceDir, targetDbPath) {
           lastPrice,
           approxCapped,
           title,
+          coverDhash,
           lastCapturedAt,
         );
         mergedCount += 1;

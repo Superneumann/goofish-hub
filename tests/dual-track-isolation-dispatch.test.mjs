@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildHub } from "../hub/src/index.mjs";
 import { buildWorkerBatchPayload } from "../extension-worker/batch-mapper.mjs";
+import { createPassiveRuntime } from "../extension-passive/sw.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -81,7 +82,9 @@ async function startHub(t, envOverrides = {}) {
 test("物理隔离静态与逻辑护栏：extension-passive 零主动轮询、带 seller_id 走 /api/ingest/batch 且零消耗 risk-guard 配额", async (t) => {
   // 1. 静态护栏：extension-passive/ 内绝不含主动轮询、任务拉取或后台自动开页代码
   const passiveDir = path.join(ROOT, "extension-passive");
-  const passiveFiles = fs.readdirSync(passiveDir).filter((f) => f.endsWith(".js") || f.endsWith(".json"));
+  const passiveFiles = fs
+    .readdirSync(passiveDir)
+    .filter((f) => f.endsWith(".js") || f.endsWith(".mjs") || f.endsWith(".json"));
   const forbiddenPatterns = [
     /\/api\/worker\/task/,
     /\/api\/worker\/hello/,
@@ -89,6 +92,7 @@ test("物理隔离静态与逻辑护栏：extension-passive 零主动轮询、�
     /chrome\.alarms/,
     /chrome\.tabs\.create/,
     /search_radar/,
+    /\bimportScripts\s*\(/,
   ];
   for (const file of passiveFiles) {
     const content = fs.readFileSync(path.join(passiveDir, file), "utf8");
@@ -98,12 +102,11 @@ test("物理隔离静态与逻辑护栏：extension-passive 零主动轮询、�
   }
 
   // 2. 逻辑验证：extension-passive/sw.js 收到带 seller_id 的旁路条目时，固定以 source_origin=self_passive 推送至 /api/ingest/batch
-  const swCode = fs.readFileSync(path.join(passiveDir, "sw.js"), "utf8");
   const capturedReqs = [];
   const listeners = [];
   const timers = [];
-  const sandbox = {
-    chrome: {
+  createPassiveRuntime({
+    chromeApi: {
       storage: {
         local: {
           get: (_keys, cb) => cb({ ingestToken: INGEST_TOKEN, hubBase: "http://127.0.0.1:18780" }),
@@ -115,29 +118,16 @@ test("物理隔离静态与逻辑护栏：extension-passive 零主动轮询、�
         onMessage: { addListener: (fn) => listeners.push(fn) },
       },
     },
-    fetch: (url, init) => {
+    fetchImpl: (url, init) => {
       capturedReqs.push({ url, init });
       return Promise.resolve({ status: 200, ok: true });
     },
-    setTimeout: (fn) => {
+    setTimeoutImpl: (fn) => {
       timers.push(fn);
       return timers.length;
     },
-    clearTimeout: () => {},
-    URL,
-    Date,
-    Math,
-    JSON,
-    Object,
-    Array,
-    Number,
-    String,
-    Boolean,
-    Promise,
-    isFinite,
-    console,
-  };
-  vm.runInNewContext(swCode, sandbox, { filename: "passive-sw.js" });
+    clearTimeoutImpl: () => {},
+  });
   listeners[0]({
     type: "passive_batch",
     items: [

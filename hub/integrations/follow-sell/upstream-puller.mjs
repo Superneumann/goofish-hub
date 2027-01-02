@@ -15,7 +15,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { readJsonStrictSync, writeJsonAtomicSync } from "./state-store.mjs";
-import { isShellPageTitle } from "../../src/text-utils.mjs";
+import { isShellPageTitle, normalizeDhash } from "../../src/text-utils.mjs";
 
 export const UPSTREAM_SNAPSHOT_API_AVAILABLE = true;
 export const MAX_UPSTREAM_BATCH_LIMIT = 200;
@@ -37,6 +37,21 @@ export const REQUIRED_HOT_ITEMS_COLUMNS = Object.freeze([
   "seller_id",
   "title",
   "price",
+  "alive",
+]);
+
+export const REQUIRED_NEW_ITEMS_COLUMNS = Object.freeze([
+  "id",
+  "item_id",
+  "seller_id",
+  "title",
+  "price",
+  "item_status",
+  "want_cnt",
+  "browse_cnt",
+  "fingerprint",
+  "created_at",
+  "updated_at",
   "alive",
 ]);
 
@@ -63,6 +78,26 @@ const SELECT_SNAPSHOTS_SQL = `
   LEFT JOIN hot_items AS h ON h.item_id = s.item_id
   WHERE s.id > ?
   ORDER BY s.id ASC
+  LIMIT ?
+`;
+
+const SELECT_NEW_ITEMS_SQL = `
+  SELECT
+    id,
+    item_id,
+    seller_id,
+    title,
+    price,
+    item_status,
+    want_cnt,
+    browse_cnt,
+    fingerprint,
+    created_at,
+    updated_at,
+    alive
+  FROM new_items
+  WHERE id > ?
+  ORDER BY id ASC
   LIMIT ?
 `;
 
@@ -142,6 +177,11 @@ function toOptionalNonNegInt(raw) {
   return null;
 }
 
+function toPositiveIntOrNull(raw) {
+  const n = toOptionalNonNegInt(raw);
+  return n !== null && n > 0 ? n : null;
+}
+
 function normalizeUpstreamStatus(alive, itemStatus) {
   if (alive !== null && alive !== undefined && alive !== "" && Number(alive) === 0) {
     return "off";
@@ -204,6 +244,58 @@ export function mapUpstreamSnapshotRow(row) {
   return { ok: true, item };
 }
 
+/**
+ * 将单行 new_items 清洗映射为 Hub POST /api/ingest/batch 契约项
+ */
+export function mapUpstreamNewItemRow(row) {
+  if (!row || typeof row !== "object") {
+    return { ok: false, reason: "invalid_row" };
+  }
+
+  const itemId =
+    row.item_id !== null && row.item_id !== undefined ? String(row.item_id).trim() : "";
+  if (!itemId) {
+    return { ok: false, reason: "missing_item_id" };
+  }
+
+  let capturedAt = parseChinaTimestampMs(row.updated_at);
+  if (capturedAt === null) {
+    capturedAt = parseChinaTimestampMs(row.created_at);
+  }
+  if (capturedAt === null) {
+    return { ok: false, reason: "invalid_captured_at", item_id: itemId };
+  }
+
+  const sellerId =
+    row.seller_id !== null && row.seller_id !== undefined ? String(row.seller_id).trim() : "";
+
+  const item = {
+    item_id: itemId,
+    captured_at: capturedAt,
+    source_kind: sellerId !== "" ? "seller_list" : "item_detail",
+    price: toPositiveFinitePrice(row.price),
+    want_cnt: toPositiveIntOrNull(row.want_cnt),
+    browse_cnt: toPositiveIntOrNull(row.browse_cnt),
+    status: normalizeUpstreamStatus(row.alive, row.item_status),
+  };
+
+  if (sellerId !== "") {
+    item.seller_id = sellerId;
+  }
+
+  const rawTitle = typeof row.title === "string" ? row.title.trim().slice(0, MAX_TITLE_LEN) : "";
+  if (rawTitle !== "" && !isShellPageTitle(rawTitle)) {
+    item.title = rawTitle;
+  }
+
+  const coverDhash = normalizeDhash(row.fingerprint);
+  if (coverDhash !== null) {
+    item.cover_dhash = coverDhash;
+  }
+
+  return { ok: true, item };
+}
+
 function validateUpstreamSchema(db) {
   const snapCols = new Set(
     db.prepare('PRAGMA table_info("hot_snapshots")').all().map((r) => String(r.name)),
@@ -227,11 +319,26 @@ function validateUpstreamSchema(db) {
   return { ok: true, missing: null };
 }
 
+function validateNewItemsSchema(db) {
+  const cols = new Set(
+    db.prepare('PRAGMA table_info("new_items")').all().map((r) => String(r.name)),
+  );
+  if (cols.size === 0) {
+    return { exists: false, ok: true, missing: [] };
+  }
+  const missing = REQUIRED_NEW_ITEMS_COLUMNS.filter((c) => !cols.has(c));
+  if (missing.length > 0) {
+    return { exists: true, ok: false, missing };
+  }
+  return { exists: true, ok: true, missing: [] };
+}
+
 function loadCursorState(filePath) {
   const res = readJsonStrictSync(filePath);
   if (!res.exists) {
     return {
       last_snap_id: 0,
+      last_new_item_id: 0,
       last_synced_at: null,
     };
   }
@@ -242,8 +349,19 @@ function loadCursorState(filePath) {
     err.code = "INVALID_CURSOR_SNAP_ID";
     throw err;
   }
+  let newItemIdVal = 0;
+  if (raw?.last_new_item_id !== undefined) {
+    const v = raw.last_new_item_id;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
+      const err = new Error("INVALID_CURSOR_NEW_ITEM_ID");
+      err.code = "INVALID_CURSOR_NEW_ITEM_ID";
+      throw err;
+    }
+    newItemIdVal = v;
+  }
   return {
     last_snap_id: idVal,
+    last_new_item_id: newItemIdVal,
     last_synced_at: typeof raw?.last_synced_at === "string" ? raw.last_synced_at : null,
   };
 }
@@ -300,7 +418,7 @@ export function createUpstreamPuller(
   const resolvedCursorPath =
     cursorFilePath || path.join(config?.stateDir || ".", "cursor.json");
 
-  let cursor = { last_snap_id: 0, last_synced_at: null };
+  let cursor = { last_snap_id: 0, last_new_item_id: 0, last_synced_at: null };
   let timer = null;
   let inFlight = false;
   let lastError = null;
@@ -316,9 +434,11 @@ export function createUpstreamPuller(
     });
   }
 
-  function persistCursor(nextSnapId) {
+  function persistCursor(patch = {}) {
     const nextCursor = {
-      last_snap_id: nextSnapId,
+      last_snap_id: cursor.last_snap_id,
+      last_new_item_id: cursor.last_new_item_id,
+      ...patch,
       last_synced_at: new Date(now()).toISOString(),
     };
     // 先原子落盘再更新内存游标，避免写盘失败导致内存与磁盘状态漂移
@@ -439,6 +559,16 @@ export function createUpstreamPuller(
         forwarded: 0,
         skipped_invalid: 0,
         last_snap_id: cursor.last_snap_id,
+        last_new_item_id: cursor.last_new_item_id,
+        new_items: {
+          ok: true,
+          skipped: true,
+          reason: pre.reason,
+          pulled: 0,
+          forwarded: 0,
+          skipped_invalid: 0,
+          last_new_item_id: cursor.last_new_item_id,
+        },
       };
     }
 
@@ -451,6 +581,16 @@ export function createUpstreamPuller(
         forwarded: 0,
         skipped_invalid: 0,
         last_snap_id: cursor.last_snap_id,
+        last_new_item_id: cursor.last_new_item_id,
+        new_items: {
+          ok: true,
+          skipped: true,
+          reason: "pull_in_progress",
+          pulled: 0,
+          forwarded: 0,
+          skipped_invalid: 0,
+          last_new_item_id: cursor.last_new_item_id,
+        },
       };
     }
 
@@ -476,13 +616,17 @@ export function createUpstreamPuller(
           forwarded: 0,
           skipped_invalid: 0,
           last_snap_id: cursor.last_snap_id,
+          last_new_item_id: cursor.last_new_item_id,
         };
       }
       cursor = loadedCursor;
       const currentSnapId = cursor.last_snap_id;
+      const currentNewItemId = cursor.last_new_item_id;
 
       let rawRows = [];
+      let rawNewItemRows = [];
       let schemaCheck;
+      let newItemsSchema = { exists: false, ok: true, missing: [] };
       const db = new DatabaseSync(resolvedSqlitePath, { readOnly: true, timeout: 5000 });
       try {
         schemaCheck = validateUpstreamSchema(db);
@@ -503,144 +647,333 @@ export function createUpstreamPuller(
             forwarded: 0,
             skipped_invalid: 0,
             last_snap_id: currentSnapId,
+            last_new_item_id: currentNewItemId,
           };
         }
         rawRows = db.prepare(SELECT_SNAPSHOTS_SQL).all(currentSnapId, batchLimit);
+        newItemsSchema = validateNewItemsSchema(db);
+        if (newItemsSchema.exists && newItemsSchema.ok) {
+          rawNewItemRows = db.prepare(SELECT_NEW_ITEMS_SQL).all(currentNewItemId, batchLimit);
+        }
       } finally {
         db.close();
       }
 
-      // 若 hot_items 存在重复 item_id，按 snap_id 去重防放大
-      const dedupedRows = [];
-      const seenSnapIds = new Set();
-      for (const r of rawRows) {
-        const sid = Number(r?.snap_id);
-        if (!Number.isInteger(sid) || sid <= currentSnapId) continue;
-        if (seenSnapIds.has(sid)) continue;
-        seenSnapIds.add(sid);
-        dedupedRows.push(r);
-      }
-
-      if (dedupedRows.length === 0) {
-        lastError = null;
-        return {
-          ok: true,
-          skipped: false,
-          pulled: 0,
-          forwarded: 0,
-          skipped_invalid: 0,
-          last_snap_id: currentSnapId,
-        };
-      }
-
-      const minId = Number(dedupedRows[0].snap_id);
-      const maxId = Number(dedupedRows[dedupedRows.length - 1].snap_id);
-
-      const mappedItems = [];
-      let skippedInvalid = 0;
-
-      for (const row of dedupedRows) {
-        const mapped = mapUpstreamSnapshotRow(row);
-        if (!mapped.ok) {
-          skippedInvalid += 1;
-          logEvent(logger, "warn", {
-            event: "upstream_row_skipped_invalid",
-            snap_id: Number(row.snap_id),
-            item_id: mapped.item_id || null,
-            reason: mapped.reason,
-          });
-          continue;
+      async function processSnapshotChannel() {
+        // 若 hot_items 存在重复 item_id，按 snap_id 去重防放大
+        const dedupedRows = [];
+        const seenSnapIds = new Set();
+        for (const r of rawRows) {
+          const sid = Number(r?.snap_id);
+          if (!Number.isInteger(sid) || sid <= currentSnapId) continue;
+          if (seenSnapIds.has(sid)) continue;
+          seenSnapIds.add(sid);
+          dedupedRows.push(r);
         }
-        mappedItems.push(mapped.item);
-      }
 
-      // 本批全部为脏行（0 条可发）：推进游标避免死循环卡死在同一批脏行
-      if (mappedItems.length === 0) {
-        persistCursor(maxId);
-        lastError = null;
-        logEvent(logger, "warn", {
-          event: "upstream_batch_all_invalid",
-          min_snap_id: minId,
-          max_snap_id: maxId,
-          skipped_invalid: skippedInvalid,
-        });
-        return {
-          ok: true,
-          skipped: false,
-          pulled: dedupedRows.length,
-          forwarded: 0,
-          skipped_invalid: skippedInvalid,
-          last_snap_id: maxId,
+        if (dedupedRows.length === 0) {
+          lastError = null;
+          return {
+            ok: true,
+            skipped: false,
+            pulled: 0,
+            forwarded: 0,
+            skipped_invalid: 0,
+            last_snap_id: currentSnapId,
+          };
+        }
+
+        const minId = Number(dedupedRows[0].snap_id);
+        const maxId = Number(dedupedRows[dedupedRows.length - 1].snap_id);
+
+        const mappedItems = [];
+        let skippedInvalid = 0;
+
+        for (const row of dedupedRows) {
+          const mapped = mapUpstreamSnapshotRow(row);
+          if (!mapped.ok) {
+            skippedInvalid += 1;
+            logEvent(logger, "warn", {
+              event: "upstream_row_skipped_invalid",
+              snap_id: Number(row.snap_id),
+              item_id: mapped.item_id || null,
+              reason: mapped.reason,
+            });
+            continue;
+          }
+          mappedItems.push(mapped.item);
+        }
+
+        // 本批全部为脏行（0 条可发）：推进游标避免死循环卡死在同一批脏行
+        if (mappedItems.length === 0) {
+          persistCursor({ last_snap_id: maxId });
+          lastError = null;
+          logEvent(logger, "warn", {
+            event: "upstream_batch_all_invalid",
+            min_snap_id: minId,
+            max_snap_id: maxId,
+            skipped_invalid: skippedInvalid,
+          });
+          return {
+            ok: true,
+            skipped: false,
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_snap_id: maxId,
+          };
+        }
+
+        if (!hubClient || typeof hubClient.postIngestBatch !== "function") {
+          lastError = "hub_client_missing";
+          return {
+            ok: false,
+            skipped: false,
+            error: "hub_client_missing",
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_snap_id: currentSnapId,
+          };
+        }
+
+        if (
+          !guard.isEnabled() ||
+          (typeof guard.isUpstreamPullEnabled === "function" && !guard.isUpstreamPullEnabled())
+        ) {
+          return {
+            ok: true,
+            skipped: true,
+            reason: guard.isEnabled() ? "upstream_pull_disabled" : "integration_disabled",
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_snap_id: currentSnapId,
+          };
+        }
+
+        const batchId = `follow-sell-sql-${minId}-${maxId}`;
+        const payload = {
+          source_origin: "follow_sell",
+          batch_id: batchId,
+          items: mappedItems,
         };
-      }
 
-      if (!hubClient || typeof hubClient.postIngestBatch !== "function") {
-        lastError = "hub_client_missing";
+        const res = await hubClient.postIngestBatch(payload);
+        if (res && res.status === 200) {
+          persistCursor({ last_snap_id: maxId });
+          lastError = null;
+          return {
+            ok: true,
+            skipped: false,
+            status: 200,
+            batch_id: batchId,
+            pulled: dedupedRows.length,
+            forwarded: mappedItems.length,
+            skipped_invalid: skippedInvalid,
+            last_snap_id: maxId,
+            hub_response: res.data,
+          };
+        }
+
+        // Hub 返回非 200：严禁推进游标
+        lastError = "hub_ingest_http_error";
+        logEvent(logger, "error", {
+          event: "upstream_hub_ingest_failed",
+          batch_id: batchId,
+          status: res?.status || 0,
+        });
         return {
           ok: false,
           skipped: false,
-          error: "hub_client_missing",
-          pulled: dedupedRows.length,
-          forwarded: 0,
-          skipped_invalid: skippedInvalid,
-          last_snap_id: currentSnapId,
-        };
-      }
-
-      if (!guard.isEnabled() || (typeof guard.isUpstreamPullEnabled === "function" && !guard.isUpstreamPullEnabled())) {
-        return {
-          ok: true,
-          skipped: true,
-          reason: guard.isEnabled() ? "upstream_pull_disabled" : "integration_disabled",
-          pulled: dedupedRows.length,
-          forwarded: 0,
-          skipped_invalid: skippedInvalid,
-          last_snap_id: currentSnapId,
-        };
-      }
-
-      const batchId = `follow-sell-sql-${minId}-${maxId}`;
-      const payload = {
-        source_origin: "follow_sell",
-        batch_id: batchId,
-        items: mappedItems,
-      };
-
-      const res = await hubClient.postIngestBatch(payload);
-      if (res && res.status === 200) {
-        persistCursor(maxId);
-        lastError = null;
-        return {
-          ok: true,
-          skipped: false,
-          status: 200,
+          status: res?.status || 0,
           batch_id: batchId,
+          error: "hub_ingest_http_error",
           pulled: dedupedRows.length,
-          forwarded: mappedItems.length,
+          forwarded: 0,
           skipped_invalid: skippedInvalid,
-          last_snap_id: maxId,
-          hub_response: res.data,
+          last_snap_id: currentSnapId,
         };
       }
 
-      // Hub 返回非 200：严禁推进游标
-      lastError = "hub_ingest_http_error";
-      logEvent(logger, "error", {
-        event: "upstream_hub_ingest_failed",
-        batch_id: batchId,
-        status: res?.status || 0,
-      });
-      return {
-        ok: false,
-        skipped: false,
-        status: res?.status || 0,
-        batch_id: batchId,
-        error: "hub_ingest_http_error",
-        pulled: dedupedRows.length,
-        forwarded: 0,
-        skipped_invalid: skippedInvalid,
-        last_snap_id: currentSnapId,
+      async function processNewItemsChannel() {
+        if (!newItemsSchema.exists) {
+          return {
+            ok: true,
+            skipped: true,
+            reason: "table_missing",
+            pulled: 0,
+            forwarded: 0,
+            skipped_invalid: 0,
+            last_new_item_id: currentNewItemId,
+          };
+        }
+
+        if (!newItemsSchema.ok) {
+          logEvent(logger, "error", {
+            event: "upstream_new_items_schema_mismatch",
+            phase: "pull_once",
+            missing: newItemsSchema.missing,
+          });
+          return {
+            ok: false,
+            skipped: true,
+            reason: "schema_mismatch",
+            error: "schema_mismatch",
+            missing: { new_items: newItemsSchema.missing },
+            pulled: 0,
+            forwarded: 0,
+            skipped_invalid: 0,
+            last_new_item_id: currentNewItemId,
+          };
+        }
+
+        const dedupedRows = [];
+        const seenIds = new Set();
+        for (const r of rawNewItemRows) {
+          const nid = Number(r?.id);
+          if (!Number.isInteger(nid) || nid <= currentNewItemId) continue;
+          if (seenIds.has(nid)) continue;
+          seenIds.add(nid);
+          dedupedRows.push(r);
+        }
+
+        if (dedupedRows.length === 0) {
+          return {
+            ok: true,
+            skipped: false,
+            pulled: 0,
+            forwarded: 0,
+            skipped_invalid: 0,
+            last_new_item_id: currentNewItemId,
+          };
+        }
+
+        const minNewId = Number(dedupedRows[0].id);
+        const maxNewId = Number(dedupedRows[dedupedRows.length - 1].id);
+
+        const mappedItems = [];
+        let skippedInvalid = 0;
+        for (const row of dedupedRows) {
+          const mapped = mapUpstreamNewItemRow(row);
+          if (!mapped.ok) {
+            skippedInvalid += 1;
+            logEvent(logger, "warn", {
+              event: "upstream_new_item_skipped_invalid",
+              new_item_id: Number(row.id),
+              item_id: mapped.item_id || null,
+              reason: mapped.reason,
+            });
+            continue;
+          }
+          mappedItems.push(mapped.item);
+        }
+
+        if (mappedItems.length === 0) {
+          persistCursor({ last_new_item_id: maxNewId });
+          logEvent(logger, "warn", {
+            event: "upstream_new_items_batch_all_invalid",
+            min_new_item_id: minNewId,
+            max_new_item_id: maxNewId,
+            skipped_invalid: skippedInvalid,
+          });
+          return {
+            ok: true,
+            skipped: false,
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_new_item_id: maxNewId,
+          };
+        }
+
+        if (!hubClient || typeof hubClient.postIngestBatch !== "function") {
+          return {
+            ok: false,
+            skipped: false,
+            error: "hub_client_missing",
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_new_item_id: currentNewItemId,
+          };
+        }
+
+        if (
+          !guard.isEnabled() ||
+          (typeof guard.isUpstreamPullEnabled === "function" && !guard.isUpstreamPullEnabled())
+        ) {
+          return {
+            ok: true,
+            skipped: true,
+            reason: guard.isEnabled() ? "upstream_pull_disabled" : "integration_disabled",
+            pulled: dedupedRows.length,
+            forwarded: 0,
+            skipped_invalid: skippedInvalid,
+            last_new_item_id: currentNewItemId,
+          };
+        }
+
+        const batchId = `follow-sell-new-items-${minNewId}-${maxNewId}`;
+        const payload = {
+          source_origin: "follow_sell",
+          batch_id: batchId,
+          items: mappedItems,
+        };
+
+        const res = await hubClient.postIngestBatch(payload);
+        if (res && res.status === 200) {
+          persistCursor({ last_new_item_id: maxNewId });
+          return {
+            ok: true,
+            skipped: false,
+            status: 200,
+            batch_id: batchId,
+            pulled: dedupedRows.length,
+            forwarded: mappedItems.length,
+            skipped_invalid: skippedInvalid,
+            last_new_item_id: maxNewId,
+            hub_response: res.data,
+          };
+        }
+
+        logEvent(logger, "error", {
+          event: "upstream_new_items_hub_ingest_failed",
+          batch_id: batchId,
+          status: res?.status || 0,
+        });
+        return {
+          ok: false,
+          skipped: false,
+          status: res?.status || 0,
+          batch_id: batchId,
+          error: "hub_ingest_http_error",
+          pulled: dedupedRows.length,
+          forwarded: 0,
+          skipped_invalid: skippedInvalid,
+          last_new_item_id: currentNewItemId,
+        };
+      }
+
+      const snapResult = await processSnapshotChannel();
+      const newItemsResult = await processNewItemsChannel();
+
+      const combined = {
+        ...snapResult,
+        last_new_item_id: cursor.last_new_item_id,
+        new_items: newItemsResult,
       };
+
+      if (snapResult.ok && !newItemsResult.ok) {
+        combined.ok = false;
+        combined.error = newItemsResult.error;
+        if (typeof newItemsResult.status === "number") {
+          combined.status = newItemsResult.status;
+        }
+        lastError = newItemsResult.error;
+      }
+
+      return combined;
     } catch (err) {
       lastError = "upstream_pull_error";
       logEvent(logger, "error", {
@@ -656,6 +989,7 @@ export function createUpstreamPuller(
         forwarded: 0,
         skipped_invalid: 0,
         last_snap_id: cursor.last_snap_id,
+        last_new_item_id: cursor.last_new_item_id,
       };
     } finally {
       inFlight = false;
@@ -681,6 +1015,7 @@ export function createUpstreamPuller(
       poll_interval_ms: pollIntervalMs,
       batch_limit: batchLimit,
       last_snap_id: cursor.last_snap_id,
+      last_new_item_id: cursor.last_new_item_id,
       last_synced_at: cursor.last_synced_at,
       last_error: lastError,
     };

@@ -284,7 +284,11 @@
         ? parseWantText(wantTagText)
         : { wantCnt: null, wantRaw: null, approx_capped: false };
 
-      items.push({
+      const picUrl = String(
+        ex.picUrl || ex.picInfo?.picUrl || args.picUrl || ex.detailParams?.picUrl || ''
+      ).trim();
+
+      const item = {
         ts,
         action: 'search',
         item_id: itemId,
@@ -299,7 +303,11 @@
         seller_id: args.seller_id ? String(args.seller_id) : null,
         seller_nick: cleanTitle(ex.userNickName || ex.detailParams?.userNick || ''),
         area: cleanTitle(ex.area || ''),
-      });
+      };
+      if (picUrl) {
+        item.images = [picUrl];
+      }
+      items.push(item);
     }
 
     const track = data.resultInfo?.trackParams || {};
@@ -398,6 +406,20 @@
       },
     };
 
+    const detailImages = [];
+    if (Array.isArray(itemDO.imageInfos)) {
+      for (const info of itemDO.imageInfos) {
+        const u = typeof info?.url === 'string' ? info.url.trim() : '';
+        if (u && !detailImages.includes(u)) detailImages.push(u);
+      }
+    }
+    if (typeof itemDO.picUrl === 'string' && itemDO.picUrl.trim() && !detailImages.includes(itemDO.picUrl.trim())) {
+      detailImages.unshift(itemDO.picUrl.trim());
+    }
+    if (detailImages.length > 0) {
+      item.images = detailImages;
+    }
+
     return {
       api: 'mtop.taobao.idle.pc.detail',
       action: 'detail',
@@ -438,9 +460,10 @@
         ? parseWantText(wantTagText)
         : { wantCnt: null, wantRaw: null, approx_capped: false };
 
-      const sellerId = reqSellerId || extractSellerIdFromPicUrl(c.picInfo?.picUrl || c.detailParams?.picUrl);
+      const picUrl = String(c.picInfo?.picUrl || c.detailParams?.picUrl || '').trim();
+      const sellerId = reqSellerId || extractSellerIdFromPicUrl(picUrl);
 
-      items.push({
+      const listItem = {
         ts,
         action: 'list',
         item_id: itemId,
@@ -454,7 +477,11 @@
         publish_or_polish_ts: null,
         seller_id: sellerId || null,
         category_id: toFiniteInt(c.categoryId),
-      });
+      };
+      if (picUrl) {
+        listItem.images = [picUrl];
+      }
+      items.push(listItem);
     }
 
     return {

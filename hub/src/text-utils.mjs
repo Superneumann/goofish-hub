@@ -220,3 +220,33 @@ export function buildPrice(
   }
   return finalPrice;
 }
+
+const DHASH_64_RE = /^[0-9a-f]{16}$/;
+
+/**
+ * 归一化 64 位 dHash 十六进制字符串：
+ * - 仅字符串可归一（trim + 小写）
+ * - 严格匹配 16 位 hex 才返回，否则返回 null
+ */
+export function normalizeDhash(raw) {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.trim().toLowerCase();
+  return DHASH_64_RE.test(normalized) ? normalized : null;
+}
+
+/**
+ * 计算两个 64 位 dHash 的汉明距离（popcount of XOR）
+ * 任一入参非法返回 null，合法范围 0..64
+ */
+export function hammingDistance64(hexA, hexB) {
+  const a = normalizeDhash(hexA);
+  const b = normalizeDhash(hexB);
+  if (a === null || b === null) return null;
+  let xor = BigInt("0x" + a) ^ BigInt("0x" + b);
+  let count = 0;
+  while (xor !== 0n) {
+    xor &= xor - 1n;
+    count += 1;
+  }
+  return count;
+}

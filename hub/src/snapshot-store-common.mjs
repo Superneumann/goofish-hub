@@ -9,6 +9,7 @@ import {
   VALID_SOURCE_ORIGINS,
   normalizeSnapshotStatus,
 } from "./ingest-contract.mjs";
+import { normalizeDhash } from "./text-utils.mjs";
 
 export const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
 export const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -99,7 +100,10 @@ export function toCanonicalRecord(raw) {
   if (Array.isArray(raw.images)) {
     record.images = raw.images.filter((u) => typeof u === "string" && u.trim() !== "");
   }
-  if (typeof raw.cover_dhash === "string" && raw.cover_dhash.trim() !== "") {
+  const normalizedDhash = normalizeDhash(raw.cover_dhash);
+  if (normalizedDhash !== null) {
+    record.cover_dhash = normalizedDhash;
+  } else if (typeof raw.cover_dhash === "string" && raw.cover_dhash.trim() !== "") {
     record.cover_dhash = raw.cover_dhash.trim();
   }
   if (typeof raw.wantRaw === "string") {
@@ -212,6 +216,10 @@ export function shouldDedupe(prev, rec, windowMs) {
  */
 export function computeNextDedupeState(prev, rec) {
   const isDetail = rec.source_kind === DETAIL_SOURCE_KIND;
+  const recDhash =
+    typeof rec.cover_dhash === "string" && rec.cover_dhash.trim() !== ""
+      ? normalizeDhash(rec.cover_dhash) ?? rec.cover_dhash.trim()
+      : null;
 
   if (!prev) {
     return {
@@ -225,6 +233,7 @@ export function computeNextDedupeState(prev, rec) {
       seller_id: rec.seller_id,
       title: rec.title,
       last_captured_at: rec.captured_at,
+      cover_dhash: recDhash,
     };
   }
 
@@ -248,7 +257,23 @@ export function computeNextDedupeState(prev, rec) {
       isFiniteNum(prev.last_captured_at) ? prev.last_captured_at : prevLatestTs,
       rec.captured_at,
     ),
+    cover_dhash:
+      typeof prev.cover_dhash === "string" && prev.cover_dhash.trim() !== ""
+        ? normalizeDhash(prev.cover_dhash) ?? prev.cover_dhash.trim()
+        : null,
   };
+
+  if (recDhash !== null) {
+    const recIsValid64 = normalizeDhash(recDhash) !== null;
+    const prevIsValid64 = normalizeDhash(next.cover_dhash) !== null;
+    if (recIsValid64) {
+      if (isForwardOrSame || !prevIsValid64) {
+        next.cover_dhash = recDhash;
+      }
+    } else if (!next.cover_dhash) {
+      next.cover_dhash = recDhash;
+    }
+  }
 
   if (isDetail) {
     if (next.last_detail_at === null || rec.captured_at > next.last_detail_at) {

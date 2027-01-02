@@ -54,6 +54,13 @@
     if (raw.approx_capped === true) {
       clean.approx_capped = true;
     }
+    var rawPic = typeof raw.picUrl === "string" ? raw.picUrl : typeof raw.cover_url === "string" ? raw.cover_url : "";
+    if (rawPic) {
+      var trimmedPic = rawPic.trim();
+      if (/^(?:https?:)?\/\//i.test(trimmedPic) && trimmedPic.length <= 512) {
+        clean.picUrl = trimmedPic;
+      }
+    }
     return clean;
   }
 

@@ -10,6 +10,7 @@
  */
 
 import { buildWorkerBatchPayload } from './batch-mapper.mjs';
+import { createCoverDhasher } from './dhash.mjs';
 
 const POLL_ALARM = 'xy_worker_poll';
 const SESSION_KEY = 'activeTaskByTab';
@@ -70,8 +71,19 @@ export function createWorkerRuntime({
   chromeApi = globalThis.chrome,
   fetchImpl = defaultFetch,
   nowFn = () => Date.now(),
+  createImageBitmapImpl,
+  OffscreenCanvasImpl,
+  coverDhasher,
 } = {}) {
   let lockChain = Promise.resolve();
+  const dhasher =
+    coverDhasher ||
+    createCoverDhasher({
+      fetchImpl,
+      createImageBitmapImpl,
+      OffscreenCanvasImpl,
+      nowFn,
+    });
 
   function runLocked(fn) {
     lockChain = lockChain.then(fn, fn);
@@ -88,7 +100,14 @@ export function createWorkerRuntime({
   }
 
   async function getCfg() {
-    return chromeApi.storage.local.get(['hubBase', 'workerId', 'egressId', 'workerToken', 'hubToken']);
+    return chromeApi.storage.local.get([
+      'hubBase',
+      'workerId',
+      'egressId',
+      'workerToken',
+      'hubToken',
+      'enableCoverDhash',
+    ]);
   }
 
   async function getActiveMap() {
@@ -127,6 +146,23 @@ export function createWorkerRuntime({
     });
     if (!Array.isArray(payload.items) || payload.items.length === 0) {
       return { ok: true, accepted: 0, deduped: 0 };
+    }
+
+    if (cfg?.enableCoverDhash !== false) {
+      const rawItemsById = new Map();
+      for (const raw of Array.isArray(items) ? items : []) {
+        const rawId = typeof raw?.item_id === 'string' ? raw.item_id.trim() : '';
+        if (!rawId || rawItemsById.has(rawId)) continue;
+        rawItemsById.set(
+          rawId,
+          ogImage && !raw.ogImage ? { ...raw, ogImage } : raw,
+        );
+      }
+      try {
+        await dhasher.enrichItemsWithDhash(payload.items, rawItemsById);
+      } catch {
+        // 严格 Fail-Open：封面 dHash 计算异常绝不阻断正常批量入库
+      }
     }
 
     const base = normalizeHubBase(cfg.hubBase);

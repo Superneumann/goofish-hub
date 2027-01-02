@@ -30,7 +30,7 @@ import {
   toPublicSeriesPoint,
 } from "./snapshot-store-common.mjs";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const PRUNE_BATCH_LIMIT = 10000;
 
 let cachedDatabaseSync = null;
@@ -77,6 +77,8 @@ function rowToState(row) {
     approx_capped: Boolean(row.approx_capped),
     seller_id: row.seller_id ?? null,
     title: row.title ?? "",
+    cover_dhash:
+      typeof row.cover_dhash === "string" && row.cover_dhash !== "" ? row.cover_dhash : null,
     last_captured_at: row.last_captured_at,
   };
 }
@@ -104,6 +106,14 @@ function rowToSeriesPoint(row) {
   return out;
 }
 
+function ensureColumn(db, tableName, columnName, columnDef) {
+  const columns = db.prepare(`PRAGMA table_info("${tableName}")`).all();
+  const hasColumn = columns.some((col) => col?.name === columnName);
+  if (!hasColumn) {
+    db.exec(`ALTER TABLE "${tableName}" ADD COLUMN "${columnName}" ${columnDef}`);
+  }
+}
+
 function initSchema(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -128,7 +138,7 @@ function initSchema(db) {
       title TEXT,
       status TEXT NOT NULL DEFAULT 'unknown',
       images_json TEXT,
-      cover_dhash TEXT
+      cover_dhash TEXT DEFAULT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_snapshots_item_time
@@ -149,12 +159,16 @@ function initSchema(db) {
       last_price REAL,
       approx_capped INTEGER NOT NULL DEFAULT 0,
       title TEXT,
+      cover_dhash TEXT DEFAULT NULL,
       last_captured_at INTEGER NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_item_states_seller_seen
       ON item_states (seller_id, first_seen_at);
   `);
+
+  ensureColumn(db, "snapshots", "cover_dhash", "TEXT DEFAULT NULL");
+  ensureColumn(db, "item_states", "cover_dhash", "TEXT DEFAULT NULL");
 
   const verRow = db.prepare("PRAGMA user_version").get();
   const currentVersion = Number(verRow?.user_version ?? 0);
@@ -211,6 +225,7 @@ export class SqliteSnapshotStore {
           last_price,
           approx_capped,
           title,
+          cover_dhash,
           last_captured_at
         FROM item_states
         WHERE item_id = ?
@@ -247,8 +262,9 @@ export class SqliteSnapshotStore {
           last_price,
           approx_capped,
           title,
+          cover_dhash,
           last_captured_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(item_id) DO UPDATE SET
           seller_id = excluded.seller_id,
           first_seen_at = excluded.first_seen_at,
@@ -259,6 +275,7 @@ export class SqliteSnapshotStore {
           last_price = excluded.last_price,
           approx_capped = excluded.approx_capped,
           title = excluded.title,
+          cover_dhash = COALESCE(excluded.cover_dhash, item_states.cover_dhash),
           last_captured_at = excluded.last_captured_at
       `);
 
@@ -311,7 +328,8 @@ export class SqliteSnapshotStore {
           st.last_status AS st_last_status,
           st.last_price AS st_last_price,
           st.approx_capped AS st_approx_capped,
-          st.title AS st_title
+          st.title AS st_title,
+          st.cover_dhash AS st_cover_dhash
         FROM seller_item_ids ids
         JOIN snapshots s ON s.item_id = ids.item_id AND s.captured_at >= ?
         LEFT JOIN item_states st ON st.item_id = s.item_id
@@ -458,6 +476,7 @@ export class SqliteSnapshotStore {
           st.last_price,
           st.approx_capped ? 1 : 0,
           st.title,
+          st.cover_dhash ?? null,
           st.last_captured_at,
         );
       }
@@ -546,6 +565,13 @@ export class SqliteSnapshotStore {
     for (const [itemId, acc] of byItem.entries()) {
       const latest = acc.latest;
       const hasState = latest.st_first_seen_at !== null && latest.st_first_seen_at !== undefined;
+      const fallbackCoverDhash =
+        acc.latestCoverDhash === null &&
+        hasState &&
+        typeof latest.st_cover_dhash === "string" &&
+        latest.st_cover_dhash !== ""
+          ? latest.st_cover_dhash
+          : null;
       out.push({
         item_id: itemId,
         seller_id: key,
@@ -569,7 +595,7 @@ export class SqliteSnapshotStore {
         source_origins: Array.from(acc.sourceOrigins),
         source_kinds: Array.from(acc.sourceKinds),
         keyword: acc.latestKeyword,
-        cover_dhash: acc.latestCoverDhash,
+        cover_dhash: acc.latestCoverDhash ?? fallbackCoverDhash,
       });
     }
 

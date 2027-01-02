@@ -56,6 +56,18 @@ function readInteger(env, keys, fallback, { min = Number.MIN_SAFE_INTEGER, max =
   return fallback;
 }
 
+function readClampedInteger(env, keys, fallback, { min = 0, max = 16 } = {}) {
+  const value = readString(env, keys, null);
+  if (value === null || value === "") {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, parsed));
+}
+
 function readNumber(env, keys, fallback, { min = -Infinity, max = Infinity } = {}) {
   const value = readString(env, keys, null);
   if (value === null) {
@@ -275,6 +287,7 @@ export function loadHubConfig(env = process.env) {
         priceDiffMax: readNumber(source, ["XY_RESONANCE_PRICE_DIFF_MAX"], 0.25, { min: 0.0, max: 1.0 }),
         minSellers: readInteger(source, ["XY_RESONANCE_MIN_SELLERS"], 2, { min: 2, max: 50 }),
         stopWords: readCsvList(source, ["XY_RESONANCE_STOP_WORDS"], null),
+        imageMaxHamming: readClampedInteger(source, ["XY_RESONANCE_IMAGE_MAX_HAMMING"], 6, { min: 0, max: 16 }),
       },
     },
     selection: {

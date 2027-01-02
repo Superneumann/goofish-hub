@@ -967,3 +967,600 @@ test("空白串回归：want_cnt 与 browse_cnt 为纯空白串时映射为 null
   assert.equal(mappedZero.item.want_cnt, 0);
   assert.equal(mappedZero.item.browse_cnt, 0);
 });
+
+const NEW_ITEMS_ALL_COLUMNS = [
+  ["id", "INTEGER PRIMARY KEY AUTOINCREMENT"],
+  ["item_id", "TEXT"],
+  ["seller_id", "TEXT"],
+  ["title", "TEXT"],
+  ["price", "REAL"],
+  ["item_status", "INTEGER"],
+  ["want_cnt", "INTEGER"],
+  ["browse_cnt", "INTEGER"],
+  ["fingerprint", "TEXT"],
+  ["created_at", "TEXT"],
+  ["updated_at", "TEXT"],
+  ["alive", "INTEGER"],
+];
+
+function createUpstreamMockSqliteWithNewItems(dbPath, { missingColumns = [] } = {}) {
+  const db = createUpstreamMockSqlite(dbPath);
+  const missing = new Set(missingColumns);
+  const cols = NEW_ITEMS_ALL_COLUMNS.filter(([name]) => !missing.has(name))
+    .map(([name, def]) => `${name} ${def}`)
+    .join(",\n      ");
+  db.exec(`CREATE TABLE new_items (\n      ${cols}\n    );`);
+  return db;
+}
+
+function insertNewItemRow(db, row) {
+  const entries = Object.entries(row);
+  const cols = entries.map(([k]) => k).join(", ");
+  const placeholders = entries.map(() => "?").join(", ");
+  db.prepare(`INSERT INTO new_items (${cols}) VALUES (${placeholders})`).run(
+    ...entries.map(([, v]) => v),
+  );
+}
+
+function buildNewItemRow(overrides = {}) {
+  return {
+    item_id: "new-item",
+    seller_id: "seller-a",
+    title: "正常新商品标题",
+    price: 19.9,
+    item_status: 0,
+    want_cnt: 5,
+    browse_cnt: 100,
+    fingerprint: "0123456789abcdef",
+    created_at: "2026-12-30 09:00:00",
+    updated_at: "2026-12-30 10:00:00",
+    alive: 1,
+    ...overrides,
+  };
+}
+
+function createBridgeLogger() {
+  return {
+    info: () => {},
+    warn: () => {},
+    error: () => {},
+    debug: () => {},
+  };
+}
+
+function makeUpstreamBridge({ stateDir, hubBaseUrl, sqlitePath, batchLimit = 2, token = "t1", ingestToken = "ing-t1" }) {
+  return createFollowSellBridge(
+    {
+      hub: { base_url: hubBaseUrl, token, ingest_token: ingestToken },
+      follow_sell: {
+        enabled: true,
+        upstream_pull_enabled: true,
+        downstream_push_enabled: false,
+        seller_sync_enabled: false,
+        upstream_sqlite_path: sqlitePath,
+        upstream_batch_limit: batchLimit,
+      },
+    },
+    { stateDir, env: {}, logger: createBridgeLogger() },
+  );
+}
+
+test("new_items 回归：源库无 new_items 表优雅跳过且不影响 hot_snapshots 回流", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-missing-"));
+  const dbPath = path.join(tmpRoot, "follow_sell.sqlite3");
+  const stateDir = path.join(tmpRoot, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const db = createUpstreamMockSqlite(dbPath);
+  db.prepare(
+    "INSERT INTO hot_items (item_id, seller_id, title, price, alive) VALUES (?, ?, ?, ?, ?)",
+  ).run("item-301", "seller-301", "老表正常商品", 29.9, 1);
+  db.prepare(
+    "INSERT INTO hot_snapshots (id, item_id, price, browse_cnt, want_cnt, item_status, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(1, "item-301", 29.9, 50, 5, 0, "2026-12-30 10:00:00");
+  db.close();
+
+  const batches = [];
+  const mockHub = await startMockServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/ingest/batch") {
+      const body = await readJsonBody(req);
+      batches.push(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.items.length, deduped: 0, rejected: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const bridge = makeUpstreamBridge({ stateDir, hubBaseUrl: mockHub.baseUrl, sqlitePath: dbPath });
+    const res = await bridge.upstream.pullOnce();
+    assert.equal(res.ok, true);
+    assert.equal(res.status, 200);
+    assert.equal(res.batch_id, "follow-sell-sql-1-1");
+    assert.equal(res.forwarded, 1);
+    assert.equal(res.last_snap_id, 1);
+    assert.equal(res.new_items.ok, true);
+    assert.equal(res.new_items.skipped, true);
+    assert.equal(res.new_items.reason, "table_missing");
+    assert.equal(res.new_items.last_new_item_id, 0);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].batch_id, "follow-sell-sql-1-1");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await mockHub.close();
+  }
+});
+
+test("new_items 回归：表存在但缺 fingerprint 等关键列时 Fail-Closed 且不推进 last_new_item_id、不破坏 hot_snapshots", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-schema-"));
+  const dbPath = path.join(tmpRoot, "follow_sell.sqlite3");
+  const stateDir = path.join(tmpRoot, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const db = createUpstreamMockSqliteWithNewItems(dbPath, { missingColumns: ["fingerprint"] });
+  db.prepare(
+    "INSERT INTO hot_items (item_id, seller_id, title, price, alive) VALUES (?, ?, ?, ?, ?)",
+  ).run("item-401", "seller-401", "爆款快照商品", 39.9, 1);
+  db.prepare(
+    "INSERT INTO hot_snapshots (id, item_id, price, browse_cnt, want_cnt, item_status, captured_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  ).run(1, "item-401", 39.9, 60, 6, 0, "2026-12-30 10:00:00");
+  db.close();
+
+  const batches = [];
+  const mockHub = await startMockServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/ingest/batch") {
+      const body = await readJsonBody(req);
+      batches.push(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.items.length, deduped: 0, rejected: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const bridge = makeUpstreamBridge({ stateDir, hubBaseUrl: mockHub.baseUrl, sqlitePath: dbPath });
+    const res = await bridge.upstream.pullOnce();
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "schema_mismatch");
+    assert.equal(res.forwarded, 1);
+    assert.equal(res.last_snap_id, 1);
+    assert.equal(res.last_new_item_id, 0);
+    assert.equal(res.new_items.ok, false);
+    assert.equal(res.new_items.reason, "schema_mismatch");
+    assert.equal(res.new_items.error, "schema_mismatch");
+    assert.deepEqual(res.new_items.missing.new_items, ["fingerprint"]);
+    assert.equal(res.new_items.last_new_item_id, 0);
+    assert.equal(batches.length, 1);
+    assert.equal(batches[0].batch_id, "follow-sell-sql-1-1");
+    assert.equal(bridge.upstream.getStatus().last_snap_id, 1);
+    assert.equal(bridge.upstream.getStatus().last_new_item_id, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await mockHub.close();
+  }
+});
+
+test("new_items 回归：独立游标分页、重启续跑、旧 cursor 默认 0、fingerprint 透传与字段清洗", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-paging-"));
+  const dbPath = path.join(tmpRoot, "follow_sell.sqlite3");
+  const stateDir = path.join(tmpRoot, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const db = createUpstreamMockSqliteWithNewItems(dbPath);
+  // id=1 正常：fingerprint 大写转小写，updated_at 优先
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-1",
+      seller_id: "seller-a",
+      title: "正常新商品一",
+      price: 19.9,
+      item_status: 0,
+      want_cnt: 5,
+      browse_cnt: 100,
+      fingerprint: "0123456789ABCDEF",
+      created_at: "2026-12-30 09:00:00",
+      updated_at: "2026-12-30 10:00:00",
+      alive: 1,
+    }),
+  );
+  // id=2 清洗：默认 0 计数 -> null、price=0 -> null、非法 fingerprint 不传、壳页标题省略、缺 seller_id 回退 item_detail、updated_at 非法回退 created_at
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-2",
+      seller_id: "",
+      title: "闲鱼 - 闲不住？上闲鱼！",
+      price: 0,
+      item_status: 0,
+      want_cnt: 0,
+      browse_cnt: 0,
+      fingerprint: "not-a-valid-dhash",
+      created_at: "2026-12-30 09:05:00",
+      updated_at: "BAD_TIMESTAMP",
+      alive: 1,
+    }),
+  );
+  // id=3 alive=0 -> off，want_cnt 正整数保留、browse_cnt=0 -> null
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-3",
+      seller_id: "seller-b",
+      title: "下架商品三",
+      price: 25.5,
+      item_status: 1,
+      want_cnt: 7,
+      browse_cnt: 0,
+      fingerprint: "ffffffffffffffff",
+      created_at: "2026-12-30 09:10:00",
+      updated_at: "2026-12-30 11:00:00",
+      alive: 0,
+    }),
+  );
+  // id=4 缺 item_id -> 无效行跳过
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "",
+      seller_id: "seller-c",
+      title: "缺 item id",
+      updated_at: "2026-12-30 11:30:00",
+    }),
+  );
+  // id=5 正常：item_status=1 -> unknown
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-5",
+      seller_id: "seller-d",
+      title: "状态未知商品五",
+      price: 9.9,
+      item_status: 1,
+      want_cnt: 3,
+      browse_cnt: 30,
+      fingerprint: "AAAAAAAAAAAAAAAA",
+      created_at: "2026-12-30 09:20:00",
+      updated_at: "2026-12-30 12:00:00",
+      alive: 1,
+    }),
+  );
+  db.close();
+
+  const batches = [];
+  const mockHub = await startMockServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/ingest/batch") {
+      const body = await readJsonBody(req);
+      batches.push(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.items.length, deduped: 0, rejected: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const findNewItemsBatch = (batchId) => batches.find((b) => b.batch_id === batchId);
+
+  try {
+    const bridge = makeUpstreamBridge({ stateDir, hubBaseUrl: mockHub.baseUrl, sqlitePath: dbPath, batchLimit: 2 });
+
+    // 第 1 页：id 1..2（snapshots 为空，仅 new_items 发包）
+    const page1 = await bridge.upstream.pullOnce();
+    assert.equal(page1.ok, true);
+    assert.equal(page1.new_items.ok, true);
+    assert.equal(page1.new_items.batch_id, "follow-sell-new-items-1-2");
+    assert.equal(page1.new_items.pulled, 2);
+    assert.equal(page1.new_items.forwarded, 2);
+    assert.equal(page1.new_items.skipped_invalid, 0);
+    assert.equal(page1.new_items.last_new_item_id, 2);
+    assert.equal(page1.last_new_item_id, 2);
+
+    const b1 = findNewItemsBatch("follow-sell-new-items-1-2");
+    assert.ok(b1);
+    assert.equal(b1.source_origin, "follow_sell");
+    assert.equal(b1.items.length, 2);
+    const i1 = b1.items[0];
+    assert.equal(i1.item_id, "ni-1");
+    assert.equal(i1.source_kind, "seller_list");
+    assert.equal(i1.seller_id, "seller-a");
+    assert.equal(i1.cover_dhash, "0123456789abcdef");
+    assert.equal(i1.captured_at, Date.parse("2026-12-30T10:00:00+08:00"));
+    assert.equal(i1.price, 19.9);
+    assert.equal(i1.want_cnt, 5);
+    assert.equal(i1.browse_cnt, 100);
+    assert.equal(i1.title, "正常新商品一");
+    assert.equal(i1.status, "onsale");
+
+    // id=2 全字段清洗断言
+    const i2 = b1.items[1];
+    assert.equal(i2.item_id, "ni-2");
+    assert.equal(i2.source_kind, "item_detail");
+    assert.equal("seller_id" in i2, false);
+    assert.equal("title" in i2, false);
+    assert.equal("cover_dhash" in i2, false);
+    assert.equal(i2.price, null);
+    assert.equal(i2.want_cnt, null);
+    assert.equal(i2.browse_cnt, null);
+    assert.equal(i2.captured_at, Date.parse("2026-12-30T09:05:00+08:00"));
+    assert.equal(i2.status, "onsale");
+
+    // 模拟重启新实例：从 cursor.json 续跑第 2 页 id 3..4
+    const reloaded = makeUpstreamBridge({ stateDir, hubBaseUrl: mockHub.baseUrl, sqlitePath: dbPath, batchLimit: 2 });
+    assert.equal(reloaded.upstream.getStatus().last_new_item_id, 2);
+    const page2 = await reloaded.upstream.pullOnce();
+    assert.equal(page2.ok, true);
+    assert.equal(page2.new_items.batch_id, "follow-sell-new-items-3-4");
+    assert.equal(page2.new_items.pulled, 2);
+    assert.equal(page2.new_items.forwarded, 1);
+    assert.equal(page2.new_items.skipped_invalid, 1);
+    assert.equal(page2.new_items.last_new_item_id, 4);
+
+    const b2 = findNewItemsBatch("follow-sell-new-items-3-4");
+    assert.ok(b2);
+    const i3 = b2.items[0];
+    assert.equal(i3.item_id, "ni-3");
+    assert.equal(i3.status, "off");
+    assert.equal(i3.want_cnt, 7);
+    assert.equal(i3.browse_cnt, null);
+    assert.equal(i3.cover_dhash, "ffffffffffffffff");
+    assert.equal(i3.captured_at, Date.parse("2026-12-30T11:00:00+08:00"));
+
+    // 第 3 页：id 5
+    const page3 = await reloaded.upstream.pullOnce();
+    assert.equal(page3.ok, true);
+    assert.equal(page3.new_items.batch_id, "follow-sell-new-items-5-5");
+    assert.equal(page3.new_items.forwarded, 1);
+    assert.equal(page3.new_items.last_new_item_id, 5);
+    const b3 = findNewItemsBatch("follow-sell-new-items-5-5");
+    assert.ok(b3);
+    assert.equal(b3.items[0].item_id, "ni-5");
+    assert.equal(b3.items[0].status, "unknown");
+    assert.equal(b3.items[0].cover_dhash, "aaaaaaaaaaaaaaaa");
+
+    // 第 4 页：已追平，零发包
+    const beforeCount = batches.length;
+    const page4 = await reloaded.upstream.pullOnce();
+    assert.equal(page4.ok, true);
+    assert.equal(page4.new_items.pulled, 0);
+    assert.equal(page4.new_items.forwarded, 0);
+    assert.equal(page4.new_items.last_new_item_id, 5);
+    assert.equal(batches.length, beforeCount);
+    assert.equal(reloaded.upstream.getStatus().last_new_item_id, 5);
+
+    // 旧 cursor.json（缺少 last_new_item_id）向下兼容默认 0，能重新读到 id=1
+    const legacyStateDir = path.join(tmpRoot, "legacy-state");
+    fs.mkdirSync(legacyStateDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(legacyStateDir, "cursor.json"),
+      JSON.stringify({ last_snap_id: 0, last_synced_at: null }),
+      "utf8",
+    );
+    const legacyBridge = makeUpstreamBridge({
+      stateDir: legacyStateDir,
+      hubBaseUrl: mockHub.baseUrl,
+      sqlitePath: dbPath,
+      batchLimit: 2,
+    });
+    assert.equal(legacyBridge.upstream.getStatus().last_new_item_id, 0);
+    const legacyRun = await legacyBridge.upstream.pullOnce();
+    assert.equal(legacyRun.ok, true);
+    assert.equal(legacyRun.new_items.batch_id, "follow-sell-new-items-1-2");
+    assert.equal(legacyRun.new_items.last_new_item_id, 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await mockHub.close();
+  }
+});
+
+test("new_items 回归：Hub 500 不推进 last_new_item_id，恢复 200 后原子落盘并由真实 Hub 接收", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-500-"));
+  const dbPath = path.join(tmpRoot, "follow_sell.sqlite3");
+  const stateDir = path.join(tmpRoot, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const db = createUpstreamMockSqliteWithNewItems(dbPath);
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-500-a",
+      seller_id: "seller-500",
+      title: "500 测试商品 A",
+      price: 12.5,
+      fingerprint: "0011223344556677",
+      created_at: "2026-12-30 09:00:00",
+      updated_at: "2026-12-30 10:00:00",
+      alive: 1,
+    }),
+  );
+  db.close();
+
+  const batches = [];
+  let failNextWith500 = false;
+  const mockHub = await startMockServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/ingest/batch") {
+      const body = await readJsonBody(req);
+      batches.push(body);
+      if (failNextWith500) {
+        failNextWith500 = false;
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "hub_internal_error" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.items.length, deduped: 0, rejected: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const bridge = makeUpstreamBridge({ stateDir, hubBaseUrl: mockHub.baseUrl, sqlitePath: dbPath, batchLimit: 10 });
+    failNextWith500 = true;
+    const failed = await bridge.upstream.pullOnce();
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error, "hub_ingest_http_error");
+    assert.equal(failed.status, 500);
+    assert.equal(failed.last_new_item_id, 0);
+    assert.equal(failed.new_items.ok, false);
+    assert.equal(failed.new_items.status, 500);
+    assert.equal(failed.new_items.last_new_item_id, 0);
+    assert.equal(fs.existsSync(path.join(stateDir, "cursor.json")), false);
+
+    const recovered = await bridge.upstream.pullOnce();
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.new_items.ok, true);
+    assert.equal(recovered.new_items.status, 200);
+    assert.equal(recovered.new_items.batch_id, "follow-sell-new-items-1-1");
+    assert.equal(recovered.new_items.forwarded, 1);
+    assert.equal(recovered.last_new_item_id, 1);
+    assert.equal(bridge.upstream.getStatus().last_new_item_id, 1);
+    const cursorDisk = JSON.parse(fs.readFileSync(path.join(stateDir, "cursor.json"), "utf8"));
+    assert.equal(cursorDisk.last_new_item_id, 1);
+    assert.ok(batches.length >= 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await mockHub.close();
+  }
+
+  // 真实 Hub /api/ingest/batch 接收 new_items（含 cover_dhash）
+  const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-realhub-"));
+  const realDataDir = path.join(realRoot, "hub-data");
+  const realStateDir = path.join(realRoot, "bridge-state");
+  const realSqlitePath = path.join(realRoot, "follow_sell.sqlite3");
+  fs.mkdirSync(realDataDir, { recursive: true });
+  fs.mkdirSync(realStateDir, { recursive: true });
+
+  const realDb = createUpstreamMockSqliteWithNewItems(realSqlitePath);
+  insertNewItemRow(
+    realDb,
+    buildNewItemRow({
+      item_id: "ni-real-1",
+      seller_id: "2200888777",
+      title: "真实契约新商品一",
+      price: 15.8,
+      item_status: 0,
+      want_cnt: 4,
+      browse_cnt: 40,
+      fingerprint: "AABBCCDDEEFF0011",
+      created_at: "2026-12-30 09:00:00",
+      updated_at: "2026-12-30 10:00:00",
+      alive: 1,
+    }),
+  );
+  insertNewItemRow(
+    realDb,
+    buildNewItemRow({
+      item_id: "ni-real-2",
+      seller_id: "",
+      title: "真实契约新商品二",
+      price: 0,
+      item_status: 1,
+      want_cnt: 0,
+      browse_cnt: 0,
+      fingerprint: "invalid",
+      created_at: "2026-12-30 09:00:00",
+      updated_at: "2026-12-30 10:05:00",
+      alive: 1,
+    }),
+  );
+  realDb.close();
+
+  const ingestToken = "ephemeral-newitems-ingest-token";
+  const built = buildHub({
+    XIANYU_HUB_DATA_DIR: realDataDir,
+    XIANYU_HUB_PORT: "0",
+    XY_HUB_TOKEN: "ephemeral-newitems-hub-token",
+    XY_INGEST_TOKEN: ingestToken,
+    XY_GUARD_QUIET_MODE: "off",
+  });
+  const { hub: hubServer, trendsService } = built;
+  try {
+    const { port } = await hubServer.start();
+    const bridge = makeUpstreamBridge({
+      stateDir: realStateDir,
+      hubBaseUrl: `http://127.0.0.1:${port}`,
+      sqlitePath: realSqlitePath,
+      batchLimit: 10,
+      token: "ephemeral-newitems-hub-token",
+      ingestToken,
+    });
+    const res = await bridge.upstream.pullOnce();
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.new_items.ok, true);
+    assert.equal(res.new_items.status, 200);
+    assert.equal(res.new_items.batch_id, "follow-sell-new-items-1-2");
+    assert.equal(res.new_items.forwarded, 2);
+    assert.equal(res.new_items.hub_response.ok, true);
+    assert.equal(res.new_items.hub_response.accepted, 2);
+    assert.deepEqual(res.new_items.hub_response.rejected, []);
+    assert.equal(res.last_new_item_id, 2);
+  } finally {
+    await hubServer.stop();
+    try {
+      trendsService.flushIndexSync();
+    } catch {}
+    fs.rmSync(realRoot, { recursive: true, force: true });
+  }
+});
+
+test("new_items 回归：cursor.json 中 last_new_item_id 负数或非整数时 Fail-Closed，不发包且不覆写磁盘", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "xy-fs-newitems-badcursor-"));
+  const dbPath = path.join(tmpRoot, "follow_sell.sqlite3");
+  const stateDir = path.join(tmpRoot, "state");
+  fs.mkdirSync(stateDir, { recursive: true });
+
+  const db = createUpstreamMockSqliteWithNewItems(dbPath);
+  insertNewItemRow(
+    db,
+    buildNewItemRow({
+      item_id: "ni-cursor-1",
+      seller_id: "seller-cursor",
+      title: "坏游标测试商品",
+      updated_at: "2026-12-30 10:00:00",
+    }),
+  );
+  db.close();
+
+  let hubCalls = 0;
+  const mockHub = await startMockServer(async (req, res) => {
+    if (req.method === "POST" && req.url === "/api/ingest/batch") {
+      hubCalls += 1;
+      const body = await readJsonBody(req);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, batch_id: body.batch_id, accepted: body.items.length, deduped: 0, rejected: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const cursorPath = path.join(stateDir, "cursor.json");
+  try {
+    for (const badValue of [-1, 1.5, "3", null]) {
+      const content = JSON.stringify({ last_snap_id: 0, last_new_item_id: badValue, last_synced_at: null });
+      fs.writeFileSync(cursorPath, content, "utf8");
+      const bridge = makeUpstreamBridge({
+        stateDir,
+        hubBaseUrl: mockHub.baseUrl,
+        sqlitePath: dbPath,
+      });
+      const res = await bridge.upstream.pullOnce();
+      assert.equal(res.ok, false);
+      assert.equal(res.skipped, false);
+      assert.equal(res.error, "cursor_read_failed");
+      assert.equal(res.last_snap_id, 0);
+      assert.equal(res.last_new_item_id, 0);
+      assert.equal(hubCalls, 0);
+      assert.equal(fs.readFileSync(cursorPath, "utf8"), content);
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await mockHub.close();
+  }
+});

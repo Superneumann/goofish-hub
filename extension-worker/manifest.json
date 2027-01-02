@@ -11,6 +11,7 @@
   ],
   "host_permissions": [
     "https://*.goofish.com/*",
+    "https://*.alicdn.com/*",
     "http://127.0.0.1:18780/*",
     "http://localhost:18780/*"
   ],

@@ -31,6 +31,7 @@ import {
   toPublicSeriesPoint,
 } from "./snapshot-store-common.mjs";
 import { createSqliteSnapshotStore } from "./snapshot-store-sqlite.mjs";
+import { normalizeDhash } from "./text-utils.mjs";
 
 const SNAPSHOT_FILE_RE = /^snapshots-(\d{4}-\d{2})\.ndjson$/;
 
@@ -143,6 +144,7 @@ export function createFileSnapshotStore({
         approx_capped: Boolean(st.approx_capped),
         seller_id: st.seller_id ?? null,
         title: st.title ?? "",
+        cover_dhash: st.cover_dhash ?? null,
       };
     }
     const payload = {
@@ -179,6 +181,10 @@ export function createFileSnapshotStore({
                 ? st.seller_id.trim()
                 : null,
             title: typeof st.title === "string" ? st.title : "",
+            cover_dhash:
+              typeof st.cover_dhash === "string" && st.cover_dhash.trim() !== ""
+                ? normalizeDhash(st.cover_dhash) ?? st.cover_dhash.trim()
+                : null,
           };
           if (normalized.first_seen_at === null) {
             const cands = [normalized.last_list_at, normalized.last_detail_at].filter(isFiniteNum);
@@ -237,7 +243,8 @@ export function createFileSnapshotStore({
         ? existing.last_detail_at === null || rec.captured_at > existing.last_detail_at
         : existing.last_list_at === null || rec.captured_at > existing.last_list_at;
       const earlierFirstSeen = existing.first_seen_at === null || rec.captured_at < existing.first_seen_at;
-      if (newerThanState || earlierFirstSeen) {
+      const missingDhash = !existing.cover_dhash && Boolean(rec.cover_dhash);
+      if (newerThanState || earlierFirstSeen || missingDhash) {
         updateDedupeStateInMemory(rec);
       }
     }
@@ -382,6 +389,12 @@ export function createFileSnapshotStore({
       }
       if (!latest) continue;
       const state = dedupeStates.get(itemId);
+      if (latestCoverDhash === null) {
+        latestCoverDhash =
+          state && typeof state.cover_dhash === "string" && state.cover_dhash !== ""
+            ? state.cover_dhash
+            : null;
+      }
       out.push({
         item_id: itemId,
         seller_id: key,
