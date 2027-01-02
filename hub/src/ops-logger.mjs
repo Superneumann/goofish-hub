@@ -9,14 +9,206 @@ const DEFAULT_NOTIFY_LEVELS = new Set(['error', 'fatal']);
 const DEFAULT_MAX_INCIDENTS = 200;
 const DEFAULT_RETENTION_DAYS = 30;
 const MAX_REDACT_DEPTH = 6;
+const MAX_JSONL_LINE_BYTES = 4096;
+const MAX_KEY_NORMALIZE_LEN = 256;
+const WARN_THROTTLE_MS = 30_000;
+const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const APPEND_RETRY_DELAYS_MS = [15, 40, 80];
 const JSONL_DATE_FILE_RE = /^(\d{4})-(\d{2})-(\d{2})\.jsonl$/;
-const SENSITIVE_KEY_RE = /^(?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|apikey|authorization|cookie|set-cookie|webhook(?:url)?|private[_-]?key)$/i;
+const FILE_WRITE_CHAINS_SYMBOL = Symbol.for('log-kit.fileWriteChains');
 
-function redactString(value) {
-  return String(value ?? '')
-    .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+)@/g, '$1***:***@')
-    .replace(/\b(Bearer\s+)[^\s,;'"`]+/gi, '$1***')
-    .replace(/\b(password|passwd|token|api[_-]?key|apikey|secret|key)(\s*[=:]\s*)([^\s&,;'"`}]+)/gi, '$1$2***');
+const BENIGN_KEY_RE = /^(?:(?:input|output|prompt|completion|cache[_-]?read|cache[_-]?creation|cached|total|max)[_-]?tokens?|tokens?[_-]?(?:count|usage|used|limit|budget)|author|keywords?)$/i;
+const SENSITIVE_KEY_RE = /(?:^|[_-])(?:password|passwd|pwd|passphrase|secret|cookies?|webhook|credentials?|authorization|proxy[_-]?auth(?:orization)?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|secret[_-]?key|session[_-]?id|x[_-]?auth|(?:auth|access|refresh|id|bearer|csrf)[_-]?token)(?:$|[_-])|(?:^|_)token$|(?:^|[_-])webhook(?:url)?$/i;
+
+const SENSITIVE_KV_KEY_PATTERN = '(?:(?:proxy[_-]?)?authorization|set[_-]?cookie|cookies?|webhook(?:[_-]?url)?|password|passwd|passphrase|secret(?:[_-]?key)?|credentials?|api[_-]?key|apikey|access[_-]?key|private[_-]?key|session[_-]?id|x[_-]?auth(?:[_-]?token)?|(?:auth|access|refresh|id|bearer|csrf|bot|oauth|session)[_-]?token|(?<![a-zA-Z0-9])(?:token|pwd|key))';
+const DOUBLE_QUOTED_KV_RE = new RegExp(`(${SENSITIVE_KV_KEY_PATTERN}["']?\\s*[=:]\\s*")([^"\\\\]*(?:\\\\.[^"\\\\]*)*)(")`, 'gi');
+const SINGLE_QUOTED_KV_RE = new RegExp(`(${SENSITIVE_KV_KEY_PATTERN}["']?\\s*[=:]\\s*')([^'\\\\]*(?:\\\\.[^'\\\\]*)*)(')`, 'gi');
+const DIGEST_PARAM_PATTERN = '[a-zA-Z0-9_-]+[ \\t]*=[ \\t]*(?:"(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])*(?:"|(?=\\r|\\n|$))|\'(?:\\\\[^\\r\\n]|[^\'\\\\\\r\\n])*(?:\'|(?=\\r|\\n|$))|[^\\s,;\'"`}\\]]+)';
+const DIGEST_AUTH_HEADER_RE = new RegExp(`((?:^|[\\s,;({[])(?:proxy[_-]?)?authorization[ \\t]*:[ \\t]*Digest[ \\t]+)${DIGEST_PARAM_PATTERN}(?:[ \\t]*,[ \\t]*${DIGEST_PARAM_PATTERN})*`, 'gi');
+const AUTH_HEADER_RE = /((?:^|[\s,;({[])(?:proxy[_-]?)?authorization\s*:\s*(?:(?:Bearer|Basic|Digest|Token)\s+)?)([^\s,;'"`}\]]+)/gi;
+const COOKIE_HEADER_RE = /((?:^|[\s,;({[])(?:set[_-]?)?cookie\s*:\s*)([^\r\n'"`}]+)/gi;
+const UNQUOTED_KV_RE = new RegExp(`(${SENSITIVE_KV_KEY_PATTERN}\\s*[=:]\\s*)(?!(?:Bearer|Basic|Digest|Token)\\s+\\*\\*\\*(?:$|[\\s&,;'"\`}\\]\\r\\n]))([^\\s&,;'"\`}\\]\\r\\n]+)`, 'gi');
+const WEBHOOK_PATH_HINT_RE = /(?:webhooks?|hooks?)\//i;
+
+export function safeSlice(value, maxUnits) {
+  const str = typeof value === 'string' ? value : safeToString(value);
+  if (!Number.isFinite(maxUnits) || maxUnits <= 0) return '';
+  const limit = Math.floor(maxUnits);
+  if (str.length <= limit) return str;
+  let end = limit;
+  const lastCode = str.charCodeAt(end - 1);
+  if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+function toKeyString(key) {
+  if (typeof key === 'string') return key;
+  if (key === null || key === undefined) return '';
+  try {
+    return String(key);
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeKeySegments(key) {
+  const raw = toKeyString(key).trim();
+  if (!raw) return '';
+  const str = raw.length > MAX_KEY_NORMALIZE_LEN ? safeSlice(raw, MAX_KEY_NORMALIZE_LEN) : raw;
+  let out = '';
+  let prevType = 0; // 0: sep/other, 1: lower/digit, 2: upper
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code === 45 || code === 95) {
+      if (out.length > 0 && out.charCodeAt(out.length - 1) !== 95) {
+        out += '_';
+      }
+      prevType = 0;
+      continue;
+    }
+    const isUpper = code >= 65 && code <= 90;
+    const isLower = code >= 97 && code <= 122;
+    const isDigit = code >= 48 && code <= 57;
+    if (isUpper) {
+      const nextCode = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+      const nextIsLower = nextCode >= 97 && nextCode <= 122;
+      if (prevType === 1 || (prevType === 2 && nextIsLower)) {
+        if (out.length > 0 && out.charCodeAt(out.length - 1) !== 95) {
+          out += '_';
+        }
+      }
+      out += String.fromCharCode(code + 32);
+      prevType = 2;
+    } else {
+      out += str[i];
+      prevType = (isLower || isDigit) ? 1 : 0;
+    }
+  }
+  if (out.length > 0 && out.charCodeAt(out.length - 1) === 95) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+function isSensitiveKey(rawKey) {
+  const normalized = normalizeKeySegments(rawKey);
+  if (!normalized) return false;
+  if (BENIGN_KEY_RE.test(normalized)) return false;
+  return SENSITIVE_KEY_RE.test(normalized);
+}
+
+function safeToString(value) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    return String(value);
+  }
+  if (typeof value === 'symbol') return value.toString();
+  if (typeof value === 'object') {
+    try {
+      if (value instanceof Error) {
+        return typeof value.message === 'string' && value.message ? value.message : (value.name || 'Error');
+      }
+      const proto = Object.getPrototypeOf(value);
+      if (proto && typeof value.toString === 'function' && value.toString !== Object.prototype.toString) {
+        return String(value);
+      }
+      return JSON.stringify(redactValue(value));
+    } catch {
+      try {
+        return Object.prototype.toString.call(value);
+      } catch {
+        return '[Unserializable]';
+      }
+    }
+  }
+  try {
+    return String(value);
+  } catch {
+    return '[Unserializable]';
+  }
+}
+
+function isSchemeChar(code) {
+  return (
+    (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57)
+    || code === 43
+    || code === 45
+    || code === 46
+  );
+}
+
+function isAsciiAlpha(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function redactUrlCredentials(str) {
+  if (!str.includes('://')) return str;
+  let out = '';
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom < str.length) {
+    const idx = str.indexOf('://', searchFrom);
+    if (idx === -1) break;
+    let schemeStart = idx;
+    const minStart = Math.max(cursor, idx - 20);
+    while (schemeStart > minStart && isSchemeChar(str.charCodeAt(schemeStart - 1))) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < idx && !isAsciiAlpha(str.charCodeAt(schemeStart))) {
+      schemeStart += 1;
+    }
+    const authStart = idx + 3;
+    if (schemeStart < idx) {
+      let p = authStart;
+      let atPos = -1;
+      while (p < str.length) {
+        const ch = str.charCodeAt(p);
+        if (ch === 64) {
+          atPos = p;
+          break;
+        }
+        if (ch === 47 || ch <= 32 || ch === 0xA0) {
+          break;
+        }
+        p += 1;
+      }
+      if (atPos > authStart) {
+        out += `${str.slice(cursor, authStart)}***:***@`;
+        cursor = atPos + 1;
+        searchFrom = cursor;
+        continue;
+      }
+    }
+    searchFrom = authStart;
+  }
+  if (cursor === 0) return str;
+  return out + str.slice(cursor);
+}
+
+export function redactString(value) {
+  let text = safeToString(value);
+  if (text.includes('://')) {
+    text = redactUrlCredentials(text);
+    if (WEBHOOK_PATH_HINT_RE.test(text)) {
+      text = text.replace(
+        /(https?:\/\/[^\s'"`]*\/(?:webhooks?|hooks?)\/)(?!(?:send|notify)(?:[?#\s'"`]|$))([^\s?&#'"`]+)/gi,
+        '$1***'
+      );
+    }
+  }
+  return text
+    .replace(DOUBLE_QUOTED_KV_RE, '$1***$3')
+    .replace(SINGLE_QUOTED_KV_RE, '$1***$3')
+    .replace(DIGEST_AUTH_HEADER_RE, '$1***')
+    .replace(AUTH_HEADER_RE, '$1***')
+    .replace(COOKIE_HEADER_RE, '$1***')
+    .replace(/\b((?:Bearer|Basic)\s+)[^\s,;'"`]+/gi, '$1***')
+    .replace(UNQUOTED_KV_RE, '$1***');
 }
 
 function redactValue(value, seen = new WeakSet(), depth = 0) {
@@ -26,18 +218,266 @@ function redactValue(value, seen = new WeakSet(), depth = 0) {
   if (depth >= MAX_REDACT_DEPTH) return '[TRUNCATED]';
   if (seen.has(value)) return '[CIRCULAR]';
   seen.add(value);
+  try {
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value.toISOString();
+    }
+    if (value instanceof RegExp) {
+      return redactString(value.toString());
+    }
+    if (value instanceof Error) {
+      const errOut = {
+        name: redactString(value.name || 'Error'),
+        message: redactString(value.message || '')
+      };
+      try {
+        if (value.code !== undefined && value.code !== null) {
+          errOut.code = redactValue(value.code, seen, depth + 1);
+        }
+      } catch {
+        errOut.code = '[UNREADABLE]';
+      }
+      try {
+        if (typeof value.stack === 'string' && value.stack) {
+          errOut.stack = redactString(value.stack);
+        }
+      } catch {}
+      try {
+        if (value.cause !== undefined) {
+          errOut.cause = redactValue(value.cause, seen, depth + 1);
+        }
+      } catch {}
+      for (const k of Object.keys(value)) {
+        if (k === 'name' || k === 'message' || k === 'code' || k === 'stack' || k === 'cause') continue;
+        try {
+          errOut[k] = isSensitiveKey(k) ? '[REDACTED]' : redactValue(value[k], seen, depth + 1);
+        } catch {
+          errOut[k] = '[UNREADABLE]';
+        }
+      }
+      return errOut;
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => redactValue(item, seen, depth + 1));
+    }
+    const out = {};
+    for (const k of Object.keys(value)) {
+      if (isSensitiveKey(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        try {
+          out[k] = redactValue(value[k], seen, depth + 1);
+        } catch {
+          out[k] = '[UNREADABLE]';
+        }
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+const fileWriteChains = globalThis[FILE_WRITE_CHAINS_SYMBOL] instanceof Map
+  ? globalThis[FILE_WRITE_CHAINS_SYMBOL]
+  : (globalThis[FILE_WRITE_CHAINS_SYMBOL] = new Map());
+
+function normalizeFileKey(filePath) {
+  const resolved = path.resolve(String(filePath));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function enqueueFileWrite(filePath, task) {
+  const key = normalizeFileKey(filePath);
+  const prev = fileWriteChains.get(key) || Promise.resolve();
+  const next = prev.then(() => task());
+  const tail = next.catch(() => {}).finally(() => {
+    if (fileWriteChains.get(key) === tail) {
+      fileWriteChains.delete(key);
+    }
+  });
+  fileWriteChains.set(key, tail);
+  return next;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+let syncSleepArray = null;
+function sleepSync(ms) {
+  const delay = Number(ms);
+  if (!Number.isFinite(delay) || delay <= 0) return;
+  try {
+    if (!syncSleepArray && typeof SharedArrayBuffer === 'function' && typeof Atomics === 'object' && typeof Atomics.wait === 'function') {
+      syncSleepArray = new Int32Array(new SharedArrayBuffer(4));
+    }
+    if (syncSleepArray) {
+      Atomics.wait(syncSleepArray, 0, 0, delay);
+      return;
+    }
+  } catch {}
+  const until = Date.now() + delay;
+  while (Date.now() < until) {
+    // fallback spin if Atomics.wait is unavailable
+  }
+}
+
+function appendFileSyncWithRetry(filePath, line, options = null) {
+  const dir = path.dirname(filePath);
+  const deadlineMs = options && Number.isFinite(options.deadlineMs) ? options.deadlineMs : Infinity;
+  let lastError = null;
+  for (let attempt = 0; attempt <= APPEND_RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.appendFileSync(filePath, line, 'utf8');
+      return;
+    } catch (err) {
+      lastError = err;
+      const code = err && err.code;
+      if (!RETRYABLE_FS_CODES.has(code) || attempt === APPEND_RETRY_DELAYS_MS.length) {
+        throw err;
+      }
+      let delay = APPEND_RETRY_DELAYS_MS[attempt];
+      if (Number.isFinite(deadlineMs)) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          throw err;
+        }
+        delay = Math.min(delay, remainingMs);
+      }
+      sleepSync(delay);
+    }
+  }
+  throw lastError;
+}
+
+async function appendFileWithRetry(filePath, line, hooks = null) {
+  const dir = path.dirname(filePath);
+  let lastError = null;
+  for (let attempt = 0; attempt <= APPEND_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (hooks && hooks.isCancelled && hooks.isCancelled()) {
+      return;
+    }
+    if (hooks && hooks.onAttemptStart) {
+      hooks.onAttemptStart();
+    }
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      if (hooks && hooks.isCancelled && hooks.isCancelled()) {
+        return;
+      }
+      await fs.promises.appendFile(filePath, line, 'utf8');
+      if (hooks && hooks.onWritten) {
+        hooks.onWritten();
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      if (hooks && hooks.isCancelled && hooks.isCancelled()) {
+        return;
+      }
+      const code = err && err.code;
+      if (!RETRYABLE_FS_CODES.has(code) || attempt === APPEND_RETRY_DELAYS_MS.length) {
+        throw err;
+      }
+      if (hooks && hooks.onBackoffStart) {
+        hooks.onBackoffStart();
+      }
+      await sleep(APPEND_RETRY_DELAYS_MS[attempt]);
+      if (hooks && hooks.isCancelled && hooks.isCancelled()) {
+        return;
+      }
+    }
+  }
+  throw lastError;
+}
+
+function truncateStringsDeep(value, maxStrLen) {
+  if (typeof value === 'string') {
+    return value.length > maxStrLen ? `${safeSlice(value, maxStrLen)}...` : value;
+  }
+  if (!value || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item, seen, depth + 1));
+    return value.slice(0, 16).map((item) => truncateStringsDeep(item, maxStrLen));
   }
   const out = {};
   for (const [k, v] of Object.entries(value)) {
-    if (SENSITIVE_KEY_RE.test(k)) {
-      out[k] = '[REDACTED]';
-    } else {
-      out[k] = redactValue(v, seen, depth + 1);
-    }
+    out[k] = truncateStringsDeep(v, maxStrLen);
   }
   return out;
+}
+
+function trimObjectKeys(obj, keepCount) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+  const entries = Object.entries(obj);
+  if (entries.length <= keepCount) return obj;
+  const out = {};
+  for (let i = 0; i < keepCount; i += 1) {
+    const [k, v] = entries[i];
+    out[k] = v;
+  }
+  return out;
+}
+
+function serializeBoundedJsonlLine(record, maxBytes = MAX_JSONL_LINE_BYTES) {
+  let line = `${JSON.stringify(record)}\n`;
+  if (Buffer.byteLength(line, 'utf8') <= maxBytes) return line;
+
+  const trimmed = { ...record, _truncated: true };
+
+  for (const strLimit of [256, 128, 64, 24]) {
+    if (trimmed.meta !== undefined) trimmed.meta = truncateStringsDeep(trimmed.meta, strLimit);
+    if (trimmed.fields !== undefined) trimmed.fields = truncateStringsDeep(trimmed.fields, strLimit);
+    if (trimmed.timings !== undefined) trimmed.timings = truncateStringsDeep(trimmed.timings, strLimit);
+    line = `${JSON.stringify(trimmed)}\n`;
+    if (Buffer.byteLength(line, 'utf8') <= maxBytes) return line;
+  }
+
+  for (const keyLimit of [16, 8, 4, 2, 0]) {
+    if (trimmed.meta !== undefined) {
+      if (keyLimit === 0) delete trimmed.meta;
+      else trimmed.meta = trimObjectKeys(trimmed.meta, keyLimit);
+    }
+    line = `${JSON.stringify(trimmed)}\n`;
+    if (Buffer.byteLength(line, 'utf8') <= maxBytes) return line;
+  }
+
+  for (const keyLimit of [8, 4, 0]) {
+    if (trimmed.fields !== undefined) {
+      if (keyLimit === 0) delete trimmed.fields;
+      else trimmed.fields = trimObjectKeys(trimmed.fields, keyLimit);
+    }
+    if (trimmed.timings !== undefined) {
+      if (keyLimit === 0) delete trimmed.timings;
+      else trimmed.timings = trimObjectKeys(trimmed.timings, keyLimit);
+    }
+    line = `${JSON.stringify(trimmed)}\n`;
+    if (Buffer.byteLength(line, 'utf8') <= maxBytes) return line;
+  }
+
+  for (const field of ['errorMessage', 'message', 'action', 'op', 'module', 'code', 'traceId', 'itemId', 'errorCode', 'errorType']) {
+    if (typeof trimmed[field] === 'string' && trimmed[field].length > 64) {
+      trimmed[field] = `${safeSlice(trimmed[field], 64)}...`;
+    }
+  }
+  line = `${JSON.stringify(trimmed)}\n`;
+  if (Buffer.byteLength(line, 'utf8') <= maxBytes) return line;
+
+  const minimal = {
+    v: trimmed.v ?? 1,
+    at: trimmed.at,
+    project: safeSlice(String(trimmed.project || 'app'), 64),
+    ...(trimmed.level !== undefined ? { level: safeSlice(String(trimmed.level), 32) } : {}),
+    ...(trimmed.module !== undefined ? { module: safeSlice(String(trimmed.module), 64) } : {}),
+    ...(trimmed.code !== undefined ? { code: safeSlice(String(trimmed.code), 64) } : {}),
+    ...(trimmed.message !== undefined ? { message: safeSlice(String(trimmed.message), 64) } : {}),
+    ...(trimmed.op !== undefined ? { op: safeSlice(String(trimmed.op), 64) } : {}),
+    ...(trimmed.ok !== undefined ? { ok: Boolean(trimmed.ok) } : {}),
+    ...(trimmed.action !== undefined ? { action: safeSlice(String(trimmed.action), 64) } : {}),
+    _truncated: true
+  };
+  return `${JSON.stringify(minimal)}\n`;
 }
 
 const incidentLocks = new Set();
@@ -58,9 +498,8 @@ function writeFileAtomic(filePath, content) {
     } catch (err) {
       lastError = err;
       if (!err || (err.code !== 'EPERM' && err.code !== 'EBUSY')) break;
-      const spinUntil = Date.now() + 20 * (attempt + 1);
-      while (Date.now() < spinUntil) {
-        // short synchronous backoff before retrying rename on Windows
+      if (attempt < 4) {
+        sleepSync(20 * (attempt + 1));
       }
     }
   }
@@ -141,11 +580,30 @@ function evaluateRequiredFields(target, requiredFields) {
 
 function redactErrorInfo(err) {
   const source = err && typeof err === 'object' ? err : null;
-  const rawType = source
-    ? (source.name || (source.constructor && source.constructor.name) || 'Error')
-    : typeof err;
-  const rawCode = source && source.code !== undefined && source.code !== null ? source.code : '';
-  const rawMessage = source && source.message !== undefined ? source.message : err;
+  let rawType = typeof err;
+  let rawCode = '';
+  let rawMessage = err;
+  if (source) {
+    try {
+      const proto = Object.getPrototypeOf(source);
+      const ctorName = proto && source.constructor && typeof source.constructor.name === 'string'
+        ? source.constructor.name
+        : '';
+      rawType = source.name || ctorName || 'Error';
+    } catch {
+      rawType = 'Error';
+    }
+    try {
+      rawCode = source.code !== undefined && source.code !== null ? source.code : '';
+    } catch {
+      rawCode = '';
+    }
+    try {
+      rawMessage = source.message !== undefined ? source.message : source;
+    } catch {
+      rawMessage = '';
+    }
+  }
   return {
     errorType: normalizeInline(redactString(rawType), 300),
     errorCode: normalizeInline(redactString(rawCode), 300),
@@ -154,19 +612,19 @@ function redactErrorInfo(err) {
 }
 
 function normalizeInline(value, maxLen = 200) {
-  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  const text = safeToString(value).replace(/\s+/g, ' ').trim();
   if (!text) return '';
-  return text.length > maxLen ? `${text.slice(0, maxLen)}...` : text;
+  return text.length > maxLen ? `${safeSlice(text, maxLen)}...` : text;
 }
 
 function buildFingerprint(moduleName, code, message) {
-  const normalized = String(message ?? '')
+  const normalized = safeToString(message)
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
     .replace(/\b\d{4,}\b/g, '<num>');
-  const normMsg = normalized.length > 80 ? `${normalized.slice(0, 80)}...` : normalized;
-  return `${String(moduleName || 'app').trim()}|${String(code || 'ERROR').trim()}|${normMsg}`
+  const normMsg = normalized.length > 80 ? `${safeSlice(normalized, 80)}...` : normalized;
+  return `${safeToString(moduleName || 'app').trim()}|${safeToString(code || 'ERROR').trim()}|${normMsg}`
     .replace(/-->/g, '--');
 }
 
@@ -285,15 +743,15 @@ function cleanupExpiredJsonlLogs(logDir, retentionDays, nowDate) {
 
 export function createOpsLogger(options = {}) {
   const opts = options && typeof options === 'object' ? options : {};
-  const project = String(opts.project || 'app').trim();
-  const logDir = opts.logDir ? path.resolve(String(opts.logDir)) : '';
+  const project = redactString(safeToString(opts.project || 'app')).trim() || 'app';
+  const logDir = opts.logDir ? path.resolve(safeToString(opts.logDir)) : '';
   const incidentsFile = opts.incidentsFile
-    ? path.resolve(String(opts.incidentsFile))
+    ? path.resolve(safeToString(opts.incidentsFile))
     : (logDir ? path.join(logDir, 'incidents.md') : '');
   const notifier = opts.notifier || null;
   const notifyLevels = new Set(
     Array.isArray(opts.notifyLevels) && opts.notifyLevels.length > 0
-      ? opts.notifyLevels.map((item) => String(item).toLowerCase())
+      ? opts.notifyLevels.map((item) => safeToString(item).toLowerCase())
       : [...DEFAULT_NOTIFY_LEVELS]
   );
 
@@ -308,14 +766,14 @@ export function createOpsLogger(options = {}) {
   function writeJsonl(record, dateObj) {
     if (!logDir) return false;
     try {
-      fs.mkdirSync(logDir, { recursive: true });
       const dateKey = localDateKey(dateObj);
+      const filePath = path.join(logDir, `${dateKey}.jsonl`);
+      const line = serializeBoundedJsonlLine(record);
+      appendFileSyncWithRetry(filePath, line);
       if (retentionDays > 0 && dateKey !== lastCleanupDateKey) {
         cleanupExpiredJsonlLogs(logDir, retentionDays, dateObj);
         lastCleanupDateKey = dateKey;
       }
-      const filePath = path.join(logDir, `${dateKey}.jsonl`);
-      fs.appendFileSync(filePath, `${JSON.stringify(record)}\n`, 'utf8');
       return true;
     } catch {
       return false;
@@ -328,31 +786,113 @@ export function createOpsLogger(options = {}) {
   const telemetryFileOption = opts.telemetryFile;
   const feedbackFileOption = opts.feedbackFile;
 
-  function createChannelQueue(queueLimit) {
+  function createChannelQueue(channelName, queueLimit) {
     const queue = [];
-    let inFlightCount = 0;
+    const waiters = new Set();
+    let inFlightItem = null;
+    let nextSeq = 0;
     let droppedCount = 0;
     let writeErrorCount = 0;
     let flushPromise = null;
+    let lastDropWarnAt = 0;
+    let lastWriteErrorWarnAt = 0;
+
+    function ensureItemLine(item) {
+      if (item.line === null) {
+        item.line = serializeBoundedJsonlLine(item.record);
+      }
+      return item.line;
+    }
+
+    function activeInFlightCount() {
+      return inFlightItem && inFlightItem.status !== 'done' ? 1 : 0;
+    }
+
+    function warnThrottled(kind, detail) {
+      const now = Date.now();
+      if (kind === 'drop') {
+        if (droppedCount === 1 || now - lastDropWarnAt >= WARN_THROTTLE_MS) {
+          lastDropWarnAt = now;
+          try {
+            console.warn(`[log-kit:${project}:${channelName}] queue full, dropped=${droppedCount} limit=${queueLimit}`);
+          } catch {}
+        }
+        return;
+      }
+      if (writeErrorCount === 1 || now - lastWriteErrorWarnAt >= WARN_THROTTLE_MS) {
+        lastWriteErrorWarnAt = now;
+        try {
+          const msg = normalizeInline(redactString(detail instanceof Error ? detail.message : detail), 200);
+          console.warn(`[log-kit:${project}:${channelName}] write failed (count=${writeErrorCount}): ${msg || 'unknown error'}`);
+        } catch {}
+      }
+    }
+
+    function countPendingUpTo(targetSeq) {
+      let count = 0;
+      if (inFlightItem && inFlightItem.status !== 'done' && inFlightItem.seq <= targetSeq) {
+        count += 1;
+      }
+      for (const item of queue) {
+        if (item.status !== 'done' && item.seq <= targetSeq) count += 1;
+      }
+      return count;
+    }
+
+    function notifyWaiters() {
+      for (const waiter of [...waiters]) {
+        if (countPendingUpTo(waiter.targetSeq) === 0) {
+          waiters.delete(waiter);
+          waiter.resolve();
+        }
+      }
+    }
+
+    function recordWriteError(item, err) {
+      writeErrorCount += 1;
+      if (item) {
+        for (const waiter of waiters) {
+          if (item.seq <= waiter.targetSeq) {
+            waiter.failed += 1;
+          }
+        }
+      }
+      warnThrottled('writeError', err);
+    }
 
     async function drain() {
       try {
         await Promise.resolve();
         while (queue.length > 0) {
           const item = queue.shift();
-          inFlightCount += 1;
+          if (item.status === 'done') continue;
+          inFlightItem = item;
           try {
-            const line = `${JSON.stringify(item.record)}\n`;
-            await fs.promises.mkdir(path.dirname(item.filePath), { recursive: true });
-            await fs.promises.appendFile(item.filePath, line, 'utf8');
-          } catch {
-            writeErrorCount += 1;
+            const line = ensureItemLine(item);
+            await enqueueFileWrite(item.filePath, () => appendFileWithRetry(item.filePath, line, {
+              isCancelled: () => item.status === 'done',
+              onAttemptStart: () => {
+                if (item.status !== 'done') item.status = 'writing';
+              },
+              onBackoffStart: () => {
+                if (item.status !== 'done') item.status = 'backoff';
+              },
+              onWritten: () => {
+                item.status = 'done';
+              }
+            }));
+          } catch (err) {
+            if (item.status !== 'done') {
+              recordWriteError(item, err);
+            }
           } finally {
-            inFlightCount -= 1;
+            if (inFlightItem === item) inFlightItem = null;
+            notifyWaiters();
           }
         }
       } finally {
         flushPromise = null;
+        notifyWaiters();
       }
     }
 
@@ -360,38 +900,209 @@ export function createOpsLogger(options = {}) {
       if (!filePath) return false;
       if (!Number.isFinite(queueLimit) || queueLimit <= 0) {
         droppedCount += 1;
+        warnThrottled('drop');
         return false;
       }
       const limit = Math.floor(queueLimit);
-      if (inFlightCount + queue.length >= limit) {
+      if (activeInFlightCount() + queue.length >= limit) {
         droppedCount += 1;
+        warnThrottled('drop');
         return false;
       }
-      queue.push({ record, filePath });
+      nextSeq += 1;
+      queue.push({ filePath, line: null, record, seq: nextSeq, status: 'pending' });
       if (!flushPromise) flushPromise = drain();
       return true;
     }
 
-    async function flush() {
-      while (queue.length > 0 || flushPromise) {
-        if (!flushPromise && queue.length > 0) flushPromise = drain();
-        const current = flushPromise;
-        if (!current) break;
-        try {
-          await current;
-        } catch {}
+    function flush(timeoutMs = 3000) {
+      const targetSeq = nextSeq;
+      const initialRemaining = countPendingUpTo(targetSeq);
+      if (initialRemaining === 0) {
+        return Promise.resolve({ flushed: true, timedOut: false, remaining: 0, failed: 0 });
       }
+      if (!flushPromise && queue.length > 0) {
+        flushPromise = drain();
+      }
+      const effectiveTimeout = Number(timeoutMs);
+      if (Number.isFinite(effectiveTimeout) && effectiveTimeout <= 0) {
+        const rem = countPendingUpTo(targetSeq);
+        return Promise.resolve({ flushed: rem === 0, timedOut: rem > 0, remaining: rem, failed: 0 });
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        let timer = null;
+        const finish = (timedOut) => {
+          if (settled) return;
+          settled = true;
+          waiters.delete(waiter);
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          const remaining = countPendingUpTo(targetSeq);
+          const isTimedOut = timedOut && remaining > 0;
+          const failed = waiter.failed;
+          resolve({
+            flushed: !isTimedOut && remaining === 0 && failed === 0,
+            timedOut: isTimedOut,
+            remaining,
+            failed
+          });
+        };
+        const waiter = {
+          targetSeq,
+          failed: 0,
+          resolve: () => finish(false)
+        };
+        waiters.add(waiter);
+        if (countPendingUpTo(targetSeq) === 0) {
+          finish(false);
+          return;
+        }
+        if (Number.isFinite(effectiveTimeout) && effectiveTimeout > 0) {
+          timer = setTimeout(() => finish(true), effectiveTimeout);
+          if (typeof timer.unref === 'function') timer.unref();
+        }
+      });
+    }
+
+    /**
+     * 同步刷盘通道残余记录。
+     * - includeWriting=true（默认，应急退出/强杀兜底模式）：采用 at-least-once 语义同步兜底写入
+     *   writing 态记录并标 done（返回值 inFlightWritten 会递增）；仅用于进程即将退出兜底，
+     *   若进程未退出底层已派发的 fs.promises.appendFile 仍会落盘。
+     * - includeWriting=false（非退出保序模式）：若 inFlightItem 处于 writing 态，不重复写该项
+     *   且不让后续队列项越序抢跑，保留 FIFO 交给异步完成并返回 deferredForWriting: true；
+     *   backoff 态仍正常同步刷出并标 done，保序且零双写。
+     */
+    function flushSync(options = {}) {
+      const syncOpts = options && typeof options === 'object' ? options : {};
+      const includeWriting = syncOpts.includeWriting !== undefined ? Boolean(syncOpts.includeWriting) : true;
+      const maxDurationMs = syncOpts.maxDurationMs !== undefined ? Number(syncOpts.maxDurationMs) : 1000;
+      const effectiveMaxDuration = Number.isFinite(maxDurationMs) ? Math.max(0, maxDurationMs) : 1000;
+      const deadlineMs = Number.isFinite(syncOpts.deadlineMs)
+        ? syncOpts.deadlineMs
+        : (Date.now() + effectiveMaxDuration);
+      const maxConsecutiveErrorsRaw = syncOpts.maxConsecutiveErrors !== undefined
+        ? Number(syncOpts.maxConsecutiveErrors)
+        : 3;
+      const maxConsecutiveErrors = Number.isFinite(maxConsecutiveErrorsRaw) && maxConsecutiveErrorsRaw > 0
+        ? Math.floor(maxConsecutiveErrorsRaw)
+        : 3;
+
+      let written = 0;
+      let failed = 0;
+      let consecutiveErrors = 0;
+      let timedOut = false;
+      let deferredForWriting = false;
+      let inFlightWritten = 0;
+
+      if (inFlightItem && inFlightItem.status !== 'done') {
+        const item = inFlightItem;
+        if (item.status === 'writing' && !includeWriting) {
+          deferredForWriting = true;
+          return {
+            written,
+            failed,
+            remaining: queue.length + activeInFlightCount(),
+            timedOut,
+            deferredForWriting,
+            inFlightWritten
+          };
+        }
+        if (Date.now() >= deadlineMs) {
+          timedOut = true;
+          return {
+            written,
+            failed,
+            remaining: queue.length + activeInFlightCount(),
+            timedOut,
+            deferredForWriting,
+            inFlightWritten
+          };
+        }
+        const wasWriting = item.status === 'writing';
+        try {
+          const line = ensureItemLine(item);
+          appendFileSyncWithRetry(item.filePath, line, { deadlineMs });
+          item.status = 'done';
+          written += 1;
+          consecutiveErrors = 0;
+          if (wasWriting) {
+            inFlightWritten += 1;
+          }
+        } catch (err) {
+          failed += 1;
+          consecutiveErrors += 1;
+          recordWriteError(item, err);
+          if (consecutiveErrors >= maxConsecutiveErrors || Date.now() >= deadlineMs) {
+            timedOut = true;
+            notifyWaiters();
+            return {
+              written,
+              failed,
+              remaining: queue.length + activeInFlightCount(),
+              timedOut,
+              deferredForWriting,
+              inFlightWritten
+            };
+          }
+        }
+      }
+
+      while (queue.length > 0) {
+        if (Date.now() >= deadlineMs || consecutiveErrors >= maxConsecutiveErrors) {
+          timedOut = true;
+          break;
+        }
+        const item = queue.shift();
+        if (item.status === 'done') continue;
+        try {
+          const line = ensureItemLine(item);
+          appendFileSyncWithRetry(item.filePath, line, { deadlineMs });
+          item.status = 'done';
+          written += 1;
+          consecutiveErrors = 0;
+        } catch (err) {
+          failed += 1;
+          consecutiveErrors += 1;
+          recordWriteError(item, err);
+          if (consecutiveErrors >= maxConsecutiveErrors || Date.now() >= deadlineMs) {
+            timedOut = true;
+            break;
+          }
+        }
+      }
+      notifyWaiters();
+      return {
+        written,
+        failed,
+        remaining: queue.length + activeInFlightCount(),
+        timedOut,
+        deferredForWriting,
+        inFlightWritten
+      };
+    }
+
+    function getStats() {
+      return {
+        queued: queue.length,
+        inFlight: activeInFlightCount(),
+        droppedCount,
+        writeErrorCount
+      };
     }
 
     function isIdle() {
       return queue.length === 0 && !flushPromise;
     }
 
-    return { enqueue, flush, isIdle };
+    return { enqueue, flush, flushSync, getStats, isIdle };
   }
 
-  const telemetryQueue = createChannelQueue(maxQueueSize);
-  const feedbackQueue = createChannelQueue(maxQueueSize);
+  const telemetryQueue = createChannelQueue('telemetry', maxQueueSize);
+  const feedbackQueue = createChannelQueue('feedback', maxQueueSize);
 
   function resolveRecordDate(rawAt) {
     const candidate = rawAt ? new Date(rawAt) : new Date();
@@ -406,7 +1117,7 @@ export function createOpsLogger(options = {}) {
 
   function normalizeStringField(value) {
     if (value === undefined || value === null) return null;
-    const text = String(value).trim();
+    const text = safeToString(value).trim();
     if (!text) return null;
     return redactString(text);
   }
@@ -424,8 +1135,8 @@ export function createOpsLogger(options = {}) {
         v: 1,
         at,
         project,
-        module: redactString(String(data.module || 'core').trim()),
-        op: redactString(String(data.op || '').trim()),
+        module: redactString(safeToString(data.module || 'core')).trim() || 'core',
+        op: redactString(safeToString(data.op || '')).trim(),
         ok: Boolean(data.ok),
         durationMs,
         traceId: normalizeStringField(data.traceId),
@@ -454,7 +1165,7 @@ export function createOpsLogger(options = {}) {
   function emitFeedback(traceId, action, extra = {}) {
     const extraData = extra && typeof extra === 'object' ? extra : {};
     try {
-      const actionText = String(action ?? '').trim();
+      const actionText = safeToString(action).trim();
       if (!actionText) return { record: null, queued: false };
       const validNow = resolveRecordDate(extraData.at);
       const at = validNow.toISOString();
@@ -556,12 +1267,72 @@ export function createOpsLogger(options = {}) {
     return result;
   }
 
-  async function flush() {
+  async function flush(options = {}) {
+    const flushOpts = options && typeof options === 'object' ? options : {};
+    const timeoutMs = flushOpts.timeoutMs !== undefined ? Number(flushOpts.timeoutMs) : 3000;
     try {
-      while (!telemetryQueue.isIdle() || !feedbackQueue.isIdle()) {
-        await Promise.all([telemetryQueue.flush(), feedbackQueue.flush()]);
-      }
-    } catch {}
+      const [tRes, fRes] = await Promise.all([
+        telemetryQueue.flush(timeoutMs),
+        feedbackQueue.flush(timeoutMs)
+      ]);
+      const remaining = tRes.remaining + fRes.remaining;
+      const failed = (tRes.failed || 0) + (fRes.failed || 0);
+      const timedOut = Boolean(tRes.timedOut || fRes.timedOut);
+      return {
+        flushed: !timedOut && tRes.flushed && fRes.flushed && remaining === 0 && failed === 0,
+        timedOut,
+        remaining,
+        failed
+      };
+    } catch {
+      const stats = getStats();
+      const remaining = stats.queued + stats.inFlight;
+      return { flushed: false, timedOut: false, remaining, failed: 1 };
+    }
+  }
+
+  function flushSync(options = {}) {
+    const syncOpts = options && typeof options === 'object' ? options : {};
+    const maxDurationMs = syncOpts.maxDurationMs !== undefined ? Number(syncOpts.maxDurationMs) : 1000;
+    const effectiveMaxDuration = Number.isFinite(maxDurationMs) ? Math.max(0, maxDurationMs) : 1000;
+    const maxConsecutiveErrorsRaw = syncOpts.maxConsecutiveErrors !== undefined
+      ? Number(syncOpts.maxConsecutiveErrors)
+      : 3;
+    const maxConsecutiveErrors = Number.isFinite(maxConsecutiveErrorsRaw) && maxConsecutiveErrorsRaw > 0
+      ? Math.floor(maxConsecutiveErrorsRaw)
+      : 3;
+    const includeWriting = syncOpts.includeWriting !== undefined ? Boolean(syncOpts.includeWriting) : true;
+    const deadlineMs = Date.now() + effectiveMaxDuration;
+    const sharedOpts = {
+      deadlineMs,
+      maxDurationMs: effectiveMaxDuration,
+      maxConsecutiveErrors,
+      includeWriting
+    };
+
+    const tRes = telemetryQueue.flushSync(sharedOpts);
+    const fRes = feedbackQueue.flushSync(sharedOpts);
+    return {
+      written: tRes.written + fRes.written,
+      failed: tRes.failed + fRes.failed,
+      remaining: tRes.remaining + fRes.remaining,
+      timedOut: Boolean(tRes.timedOut || fRes.timedOut),
+      deferredForWriting: Boolean(tRes.deferredForWriting || fRes.deferredForWriting),
+      inFlightWritten: tRes.inFlightWritten + fRes.inFlightWritten
+    };
+  }
+
+  function getStats() {
+    const t = telemetryQueue.getStats();
+    const f = feedbackQueue.getStats();
+    return {
+      queued: t.queued + f.queued,
+      inFlight: t.inFlight + f.inFlight,
+      droppedCount: t.droppedCount + f.droppedCount,
+      writeErrorCount: t.writeErrorCount + f.writeErrorCount,
+      telemetry: t,
+      feedback: f
+    };
   }
 
   function recordEvent(input = {}) {
@@ -569,15 +1340,17 @@ export function createOpsLogger(options = {}) {
     const now = data.at ? new Date(data.at) : new Date();
     const validNow = Number.isNaN(now.getTime()) ? new Date() : now;
     const at = validNow.toISOString();
-    const level = String(data.level || 'info').toLowerCase();
-    const moduleName = String(data.module || 'core').trim();
-    const code = String(data.code || (level === 'info' ? 'OK' : 'EVENT')).trim();
+    const level = safeToString(data.level || 'info').trim().toLowerCase() || 'info';
+    const safeProject = redactString(safeToString(project)).trim() || 'app';
+    const moduleName = redactString(safeToString(data.module || 'core')).trim() || 'core';
+    const defaultCode = level === 'info' ? 'OK' : 'EVENT';
+    const code = redactString(safeToString(data.code || defaultCode)).trim() || defaultCode;
     const rawError = data.error instanceof Error ? (data.error.stack || data.error.message) : data.error;
-    const message = redactString(normalizeInline(data.message || rawError || '', 300));
+    const message = normalizeInline(redactString(data.message || rawError || ''), 300);
 
     const record = {
       at,
-      project,
+      project: safeProject,
       level,
       module: moduleName,
       code,
@@ -624,13 +1397,14 @@ export function createOpsLogger(options = {}) {
       const safeFields = data.fields
         ? redactValue(data.fields)
         : { 模块: moduleName, 错误码: code, ...(record.meta || {}) };
+      const rawDedupeKey = data.dedupeKey ? redactString(safeToString(data.dedupeKey)).trim() : '';
       notifyPromise = Promise.resolve().then(() => notifier.notifyAlert({
-        project,
+        project: safeProject,
         level,
-        title: redactString(data.title || `[${code}] ${moduleName}`),
+        title: redactString(safeToString(data.title || `[${code}] ${moduleName}`)),
         summary: message,
         fields: safeFields,
-        dedupeKey: data.dedupeKey || `${moduleName}:${code}`,
+        dedupeKey: rawDedupeKey || `${moduleName}:${code}`,
         at
       })).catch(() => ({ ok: false, skipped: false }));
     }
@@ -655,6 +1429,8 @@ export function createOpsLogger(options = {}) {
     emitTelemetry,
     track,
     emitFeedback,
-    flush
+    flush,
+    flushSync,
+    getStats
   };
 }
