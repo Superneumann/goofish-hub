@@ -26,7 +26,16 @@
 powershell -ExecutionPolicy Bypass -File hub/integrations/follow-sell/check-local-binding.ps1 -Port 8600
 ```
 
-## 3. 配置与运行
+## 3. 兄弟仓库管理与运行
+
+`xianyu_follow_sell` 作为独立兄弟仓库维护（默认路径 `../xianyu_follow_sell`，上游 `upstream` 指向 `https://gitee.com/liuyuwen12/xianyu_follow_sell`），不放入 `runtime/native/`：
+
+- 日常二开在 `dev` 分支进行，`master` 保持与 `upstream/master` 干净同步（`git fetch upstream && git checkout master && git merge --ff-only upstream/master && git checkout dev && git rebase master`）。
+- 通过受控启动脚本强制回环启动 `:8600`（不触碰 Hub 与卖家主引擎）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File runtime/native/start-follow-sell.ps1
+```
 
 复制 `config.example.json` 为本地未入库的 `config.local.json`（已由本目录 `.gitignore` 忽略），并通过环境变量注入 Hub Token：
 

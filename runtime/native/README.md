@@ -30,3 +30,9 @@ powershell -ExecutionPolicy Bypass -File runtime/native/start-hub.ps1
 ```powershell
 powershell -ExecutionPolicy Bypass -File runtime/native/start-solver.ps1
 ```
+
+按需启动独立兄弟仓库 `xianyu_follow_sell`（默认路径 `../xianyu_follow_sell`，强制仅监听 `127.0.0.1:8600`，不放入 `runtime/native/` 以便独立二开与同步上游更新）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File runtime/native/start-follow-sell.ps1
+```
