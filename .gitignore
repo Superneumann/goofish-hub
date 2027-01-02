@@ -28,3 +28,4 @@ dist/
 .tmp/
 .homegraph/
 .claude/settings.local.json
+docs/audits/
