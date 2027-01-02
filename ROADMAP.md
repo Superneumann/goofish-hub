@@ -21,6 +21,8 @@
 
 ## 最近完成
 
+- 2027-01-02 09:34（记录人：Antigravity）：完成 `xianyu` Hub 演进路线 v1.5 第一步与第二步落地 -- 冻结 `hub/src/ingest-contract.mjs`（顶层/单条部分成功契约、超 200 条 HTTP 413、禁缺失值填 `0`、原型键拦截与有界 TTL+LRU 幂等缓存）与 5 方法 `hub/src/snapshot-store.mjs`（同批 `captured_at` 升序 30m 分层去重、有效状态/价格穿透、`unknown`/`null` 防降级与崩溃回放恢复）；上线单一前缀 `POST /api/ingest/batch` 并实现与 `risk-guard.mjs` 配额/连发计数完全解耦；零依赖 ESM 移植 `extension-worker/imgrules.mjs` 与 `extension-worker/counts.mjs`；升级 `config.mjs` / `risk-guard.mjs` / `task-queue.mjs` 落地外置非均匀节拍、按 `exit_id` 持久化原子批次休眠、凌晨休眠窗（`01:00--07:00`）、派活 30m 分层去重与冷热/僵尸分层（含 `approx_capped` 封顶豁免），补齐 4 套验收与对抗单测。
+
 - 2027-01-01 15:43（记录人：Antigravity）：完成 `xianyu-hub v3.1` 集成与异构审计 P1 收口（`docs/plans/2026-12-31-xianyu-hub-v31-integration.md`、`docs/plans/2027-01-01-audit-p1-remediation.md` 均 13/13 已完成）-- 在既有 `hub/src/services/risk-guard.mjs` 单真源增量增强（`15/45/20/120/300s`、租约预占与 `extendLease`、非法 IP fail-closed、危险键过滤与 `meta` 上限）；落位 `trends.mjs`、`task-queue.mjs`（异步串行锁 + 双侧租约同步 + `expired` 复位门禁）、`probe-daemon.mjs`（loopback 与整数严校验 + 四阶段隔离）、`server.mjs`（Host 白名单 + 强 Token + 来源锁定 + `/api/worker/reset` + 启动依赖校验与 `start()` 重入守卫）、`extension-worker/` 双模 MV3 扩展与 `web/` 趋势榜单 / Worker 面板（竞态序号、安全时间格式、急停目标冻结）。
 
 - 2026-12-28 22:20（记录人：Antigravity）：按 `ui-starter` 审美规范完成 `web/` 控制台全量重构（`docs/plans/2026-12-28-web-design-spec-refactor.md` 9/9）-- 同步 `#f4f6fa` 冷灰画布、`#4d5ce5` 主色、四态软底语义色与 `--image-bg` 暗色看图画布及 `<StatusBadge />` / `<ImageFrame />` 原语；全部业务面板清除零散硬编码色值，草稿箱新增自适应网格/列表双视图与大图预览弹窗，主骨架收敛侧栏至 `224px` 并支持 `Escape` 退出的全屏专注模式，新增 `tests/web-design-spec.test.mjs` 规范校验测试。
@@ -37,6 +39,8 @@
 - 2026-12-20 13:35（记录人：Antigravity）：完成 11 个闲鱼开源项目调研台账与中枢架构方案草案落盘。
 
 ## 最近验证
+
+- 2027-01-02 09:16（记录人：Antigravity）：Node 全量回归 `258/258` 通过（`node --test tests/*.test.mjs`，耗时 `6.2s`，含新增 `snapshot-store.contract.test.mjs`、`ingest-batch.test.mjs`、`imgrules-counts.test.mjs`、`risk-pacing-queue.test.mjs` 与既有单测全量回归）；`node scripts/doctor.mjs --no-probe` 通过（`ok=11 info=2 warn=0 error=0`）；完成独立只读异构对抗审查（首轮检出 9 项边界问题并全部修复补测，复核裁决 `PASS`）。
 
 - 2027-01-01 12:41（记录人：Antigravity）：Node 全量回归 `231/231` 通过，最终 fail-closed 收口后 4 组定向回归 `73/73` 通过（`hub-risk-guard` 29/29、`hub-worker-trends-e2e` 20/20、`extension-worker-parser` 7/7 含真实 `sw.js` 沙箱加载、`hub-trends-queue` 17/17 含 `runOnce` 四阶段隔离）；`python -m unittest tests/test_guard_client.py` `12/12` 通过；`npm --prefix web run typecheck && npm --prefix web run build` 通过（`8.65s`）；`node scripts/doctor.mjs --no-probe` 通过（`ok=11 info=2 warn=0 error=0`）；完成 `foxtoken-gpt/gpt-6.1-sol` 异构源码审计（14/14）与 `--verify-fix` 复审（核心 `server.mjs` / `index.mjs` / `App.tsx` / `guard-status-bar.tsx` 切片 `PASS`，其余 4 处边界缺陷已补齐并配回归，未再重跑第 4 轮复审）。
 

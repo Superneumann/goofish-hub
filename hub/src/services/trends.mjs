@@ -12,10 +12,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { createSnapshotStore } from '../snapshot-store.mjs';
 
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const hasOwn = (obj, key) => Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
+const FORBIDDEN_ITEM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MIN_VALID_TS_MS = Date.UTC(2020, 0, 1);
 
 function sanitizeTs(rawTs, nowMs) {
@@ -76,7 +78,7 @@ export const TREND_DEFAULTS = {
   lowConvMinBrowseDelta: 200,
   lowConvMaxWbr24: 0.01,
   lowConvPenalty: 0.80,
-  inactiveStatuses: ['sold', 'delisted', 'offline', 'deleted', '已售', '已下架'],
+  inactiveStatuses: ['sold', 'off', 'delisted', 'offline', 'deleted', '已售', '已下架'],
 };
 
 function sleepSync(ms) {
@@ -149,29 +151,33 @@ function localDateStr(tsMs) {
 export function normalizePoints(rawPoints) {
   const byTs = new Map();
   for (const p of rawPoints || []) {
-    if (!p || !isNum(p.ts)) continue;
-    const prev = byTs.get(p.ts);
+    if (!p) continue;
+    const ts = isNum(p.ts) ? p.ts : isNum(p.captured_at) ? p.captured_at : null;
+    if (ts === null) continue;
+    const wantCnt = isNum(p.wantCnt) ? p.wantCnt : isNum(p.want_cnt) ? p.want_cnt : null;
+    const browseCnt = isNum(p.browseCnt) ? p.browseCnt : isNum(p.browse_cnt) ? p.browse_cnt : null;
+    const prev = byTs.get(ts);
     if (!prev) {
-      byTs.set(p.ts, {
-        ts: p.ts,
-        source: p.source || 'ext_passive',
+      byTs.set(ts, {
+        ts,
+        source: p.source || p.source_origin || 'ext_passive',
         egress_id: p.egress_id || null,
-        action: p.action || null,
+        action: p.action || (p.source_kind === 'item_detail' ? 'detail' : p.source_kind ? 'list' : null),
         title: p.title ?? '',
         price: isNum(p.price) ? p.price : null,
-        wantCnt: isNum(p.wantCnt) ? p.wantCnt : null,
-        browseCnt: isNum(p.browseCnt) ? p.browseCnt : null,
+        wantCnt,
+        browseCnt,
         approx_capped: Boolean(p.approx_capped),
         status: p.status || 'on_sale',
       });
     } else {
       if (p.title) prev.title = p.title;
       if (isNum(p.price)) prev.price = p.price;
-      if (isNum(p.wantCnt)) prev.wantCnt = p.wantCnt;
-      if (isNum(p.browseCnt)) prev.browseCnt = p.browseCnt;
+      if (wantCnt !== null) prev.wantCnt = wantCnt;
+      if (browseCnt !== null) prev.browseCnt = browseCnt;
       if (p.approx_capped) prev.approx_capped = true;
-      if (p.status) prev.status = p.status;
-      if (p.source) prev.source = p.source;
+      if (p.status && p.status !== 'unknown') prev.status = p.status;
+      if (p.source || p.source_origin) prev.source = p.source || p.source_origin;
       if (p.egress_id) prev.egress_id = p.egress_id;
     }
   }
@@ -591,12 +597,25 @@ const FEEDBACK_ACTION_MAP = {
 };
 
 export class TrendsService {
-  constructor({ dataDir = path.resolve('hub/data/trends'), config = {}, indexFlushDebounceMs = 0, opsLogger = null } = {}) {
+  constructor({
+    dataDir = path.resolve('hub/data/trends'),
+    config = {},
+    indexFlushDebounceMs = 0,
+    opsLogger = null,
+    snapshotStore = null,
+  } = {}) {
     this.dataDir = dataDir;
     this.config = { ...TREND_DEFAULTS, ...config };
     this.indexFlushDebounceMs = Math.max(0, Number(indexFlushDebounceMs) || 0);
     this.opsLogger = opsLogger;
     fs.mkdirSync(this.dataDir, { recursive: true });
+
+    this.snapshotStore =
+      snapshotStore ||
+      createSnapshotStore({
+        dataDir: this.dataDir,
+        dedupeWindowMs: this.config.ingestDedupMinutes * 60 * 1000,
+      });
 
     this.indexPath = path.join(this.dataDir, 'index.json');
     this.marksPath = path.join(this.dataDir, 'marks.json');
@@ -750,66 +769,37 @@ export class TrendsService {
     return true;
   }
 
-  _shouldSkipDedup(itemId, row) {
-    const prev = this.lastWritten.get(itemId);
-    if (!prev) return false;
-    const elapsedMin = (row.ts - prev.ts) / 60000;
-    if (elapsedMin < 0) return false;
-    if (elapsedMin >= this.config.heartbeatHours * 60) return false;
-    if (elapsedMin >= this.config.ingestDedupMinutes) return false;
-
-    const filledNull =
-      (prev.price === null && row.price !== null) ||
-      (prev.wantCnt === null && row.wantCnt !== null) ||
-      (prev.browseCnt === null && row.browseCnt !== null);
-    if (filledNull) return false;
-
-    return (
-      prev.price === row.price &&
-      prev.wantCnt === row.wantCnt &&
-      prev.browseCnt === row.browseCnt &&
-      prev.status === row.status
-    );
-  }
-
   _applyRowToIndex(itemId, row, cooldownWindows) {
-    const existing = this.index.items[itemId] || { points: [] };
+    if (!itemId || FORBIDDEN_ITEM_KEYS.has(itemId)) return;
+    const existing = hasOwn(this.index.items, itemId) ? this.index.items[itemId] : { points: [] };
     const cutoff = row.ts - this.config.hotWindowDays * DAY_MS;
     const mergedPts = normalizePoints([...(existing.points || []), row]).filter((p) => p.ts >= cutoff);
     const evalRes = evaluateItemTrend(mergedPts, { config: this.config, cooldownWindows, nowMs: row.ts });
     this.index.items[itemId] = { points: mergedPts, eval: evalRes };
   }
 
-  /** 接收快照流：30 分钟同值去重 -> 追加 .ndjson -> 增量更新 index.json（支持防抖与 rebuild 防竞态） */
-  ingestSnapshots({ egressId = 'unknown', source = 'ext_passive', action = 'list', items = [], cooldownWindows = [], nowMs = Date.now() }) {
-    let written = 0;
-    let deduped = 0;
-    const toAppendByMonth = new Map();
-
-    for (const raw of items || []) {
-      const itemId = String(raw?.item_id || '').trim();
-      if (!itemId) continue;
-      const ts = sanitizeTs(raw.ts, nowMs);
+  /**
+   * 接收经 SnapshotStore.appendBatch 落盘后的标准快照，仅更新内存索引与趋势评分（不重复写 NDJSON）
+   */
+  applyNormalizedSnapshots(records = [], { cooldownWindows = [], nowMs = Date.now() } = {}) {
+    let applied = 0;
+    for (const rec of records || []) {
+      const itemId = String(rec?.item_id || '').trim();
+      if (!itemId || FORBIDDEN_ITEM_KEYS.has(itemId)) continue;
+      const ts = sanitizeTs(rec.captured_at ?? rec.ts, nowMs);
       const row = {
         ts,
-        source: String(source || 'ext_passive').slice(0, 64),
-        egress_id: String(egressId || 'unknown').slice(0, 64),
-        action: String(action || 'list').slice(0, 32),
+        source: String(rec.source_origin || rec.source || 'external_other').slice(0, 64),
+        egress_id: rec.egress_id ? String(rec.egress_id).slice(0, 64) : null,
+        action: rec.source_kind === 'item_detail' ? 'detail' : 'list',
         item_id: itemId,
-        title: String(raw.title || '').slice(0, 80),
-        price: isNum(raw.price) ? raw.price : null,
-        wantCnt: isNum(raw.wantCnt) ? raw.wantCnt : null,
-        wantRaw: typeof raw.wantRaw === 'string' ? raw.wantRaw.slice(0, 64) : null,
-        approx_capped: Boolean(raw.approx_capped),
-        browseCnt: isNum(raw.browseCnt) ? raw.browseCnt : null,
-        status: String(raw.status || 'on_sale').slice(0, 32),
-        publish_or_polish_ts: isNum(raw.publish_or_polish_ts) ? raw.publish_or_polish_ts : null,
+        title: String(rec.title || '').slice(0, 80),
+        price: isNum(rec.price) ? rec.price : null,
+        wantCnt: isNum(rec.want_cnt) ? rec.want_cnt : isNum(rec.wantCnt) ? rec.wantCnt : null,
+        browseCnt: isNum(rec.browse_cnt) ? rec.browse_cnt : isNum(rec.browseCnt) ? rec.browseCnt : null,
+        approx_capped: Boolean(rec.approx_capped),
+        status: String(rec.status || 'unknown').slice(0, 32),
       };
-
-      if (this._shouldSkipDedup(itemId, row)) {
-        deduped += 1;
-        continue;
-      }
 
       const prevWritten = this.lastWritten.get(itemId);
       if (!prevWritten || row.ts >= prevWritten.ts) {
@@ -821,22 +811,125 @@ export class TrendsService {
           status: row.status,
         });
       }
-      written += 1;
-
-      const m = utcMonthStr(ts);
-      if (!toAppendByMonth.has(m)) toAppendByMonth.set(m, []);
-      toAppendByMonth.get(m).push(JSON.stringify(row));
 
       if (this._rebuilding) {
         this._pendingDuringRebuild.push({ itemId, row, cooldownWindows });
       } else {
         this._applyRowToIndex(itemId, row, cooldownWindows);
       }
+      applied += 1;
     }
 
-    for (const [month, lines] of toAppendByMonth.entries()) {
-      const file = path.join(this.dataDir, `snapshots-${month}.ndjson`);
-      fs.appendFileSync(file, lines.join('\n') + '\n', 'utf8');
+    if (applied > 0 && !this._rebuilding) {
+      this.index.meta = { ...(this.index.meta || {}), updatedAt: new Date(nowMs).toISOString() };
+      this._scheduleIndexFlush();
+    }
+    if (!this._rebuilding) {
+      this._maybeWriteDailyTopSnapshot(nowMs);
+    }
+    return { applied };
+  }
+
+  /** 接收快照流：统一经 SnapshotStore 执行 30 分钟分层去重与落盘 -> 增量更新 index.json（支持防抖与 rebuild 防竞态） */
+  ingestSnapshots({ egressId = 'unknown', source = 'ext_passive', action = 'list', items = [], cooldownWindows = [], nowMs = Date.now() }) {
+    const safeSource = String(source || 'ext_passive').slice(0, 64);
+    const safeEgressId = String(egressId || 'unknown').slice(0, 64);
+    const safeAction = String(action || 'list').slice(0, 32);
+    const inferredSourceKind =
+      safeAction === 'detail'
+        ? 'item_detail'
+        : safeAction === 'search'
+          ? 'search_radar'
+          : safeSource === 'ext_passive'
+            ? 'passive_browse'
+            : 'seller_list';
+    const inferredSourceOrigin =
+      safeSource === 'ext_passive'
+        ? 'self_passive'
+        : safeSource === 'ext_worker'
+          ? 'self_worker'
+          : 'external_other';
+
+    const preparedRows = [];
+    const rowsByKey = new Map();
+
+    for (const raw of items || []) {
+      const itemId = String(raw?.item_id || '').trim();
+      if (!itemId || FORBIDDEN_ITEM_KEYS.has(itemId)) continue;
+      const ts = sanitizeTs(raw.ts ?? raw.captured_at, nowMs);
+      const rawStatus = String(raw.status || 'on_sale').slice(0, 32);
+      const row = {
+        ts,
+        captured_at: ts,
+        source: safeSource,
+        source_origin: inferredSourceOrigin,
+        egress_id: safeEgressId,
+        action: safeAction,
+        source_kind: inferredSourceKind,
+        item_id: itemId,
+        seller_id: typeof raw.seller_id === 'string' && raw.seller_id.trim() !== '' ? raw.seller_id.trim() : null,
+        keyword: typeof raw.keyword === 'string' && raw.keyword.trim() !== '' ? raw.keyword.trim() : null,
+        title: String(raw.title || '').slice(0, 80),
+        price: isNum(raw.price) ? raw.price : null,
+        wantCnt: isNum(raw.wantCnt) ? raw.wantCnt : isNum(raw.want_cnt) ? raw.want_cnt : null,
+        want_cnt: isNum(raw.wantCnt) ? raw.wantCnt : isNum(raw.want_cnt) ? raw.want_cnt : null,
+        wantRaw: typeof raw.wantRaw === 'string' ? raw.wantRaw.slice(0, 64) : null,
+        approx_capped: Boolean(raw.approx_capped),
+        browseCnt: isNum(raw.browseCnt) ? raw.browseCnt : isNum(raw.browse_cnt) ? raw.browse_cnt : null,
+        browse_cnt: isNum(raw.browseCnt) ? raw.browseCnt : isNum(raw.browse_cnt) ? raw.browse_cnt : null,
+        status: rawStatus,
+        rawStatus,
+        publish_or_polish_ts: isNum(raw.publish_or_polish_ts) ? raw.publish_or_polish_ts : null,
+      };
+      preparedRows.push(row);
+      const key = `${itemId}|${ts}`;
+      let q = rowsByKey.get(key);
+      if (!q) {
+        q = [];
+        rowsByKey.set(key, q);
+      }
+      q.push(row);
+    }
+
+    const storeRes = this.snapshotStore.appendBatch(preparedRows, {
+      dedupeWindowMs: this.config.ingestDedupMinutes * 60 * 1000,
+    });
+    const written = storeRes.accepted;
+    const deduped = storeRes.deduped;
+
+    for (const acc of storeRes.acceptedRecords || []) {
+      const key = `${acc.item_id}|${acc.captured_at}`;
+      const q = rowsByKey.get(key);
+      const row = (q && q.length > 0 ? q.shift() : null) || {
+        ts: acc.captured_at,
+        source: safeSource,
+        egress_id: safeEgressId,
+        action: safeAction,
+        item_id: acc.item_id,
+        title: acc.title,
+        price: acc.price,
+        wantCnt: acc.want_cnt,
+        browseCnt: acc.browse_cnt,
+        approx_capped: acc.approx_capped,
+        status: acc.status,
+      };
+
+      const prevWritten = this.lastWritten.get(acc.item_id);
+      if (!prevWritten || row.ts >= prevWritten.ts) {
+        this.lastWritten.set(acc.item_id, {
+          ts: row.ts,
+          price: row.price,
+          wantCnt: row.wantCnt,
+          browseCnt: row.browseCnt,
+          status: row.status,
+        });
+      }
+
+      if (this._rebuilding) {
+        this._pendingDuringRebuild.push({ itemId: acc.item_id, row, cooldownWindows });
+      } else {
+        this._applyRowToIndex(acc.item_id, row, cooldownWindows);
+      }
     }
 
     if (written > 0 && !this._rebuilding) {
@@ -873,8 +966,13 @@ export class TrendsService {
             scannedLines += 1;
             try {
               const obj = JSON.parse(trimmed);
-              if (!obj || !obj.item_id || !isNum(obj.ts)) throw new Error('missing_required_fields');
-              const id = String(obj.item_id);
+              const tsVal = isNum(obj?.ts) ? obj.ts : isNum(obj?.captured_at) ? obj.captured_at : null;
+              const id = obj?.item_id ? String(obj.item_id).trim() : '';
+              if (!obj || !id || FORBIDDEN_ITEM_KEYS.has(id) || tsVal === null) throw new Error('missing_required_fields');
+              if (!isNum(obj.ts)) obj.ts = tsVal;
+              if (obj.status === 'unknown' && typeof obj.rawStatus === 'string' && obj.rawStatus.trim() !== '') {
+                obj.status = obj.rawStatus;
+              }
               if (!grouped.has(id)) grouped.set(id, []);
               grouped.get(id).push(obj);
             } catch {

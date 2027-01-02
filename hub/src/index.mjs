@@ -17,6 +17,7 @@ import { createListingDraftService } from "./services/listing-draft-service.mjs"
 import { createRiskGuardService } from "./services/risk-guard.mjs";
 import { createTrendsService } from "./services/trends.mjs";
 import { createTaskQueue } from "./services/task-queue.mjs";
+import { createSnapshotStore } from "./snapshot-store.mjs";
 import { createHubServer } from "./server.mjs";
 import { createOpsLogger } from "./ops-logger.mjs";
 
@@ -38,12 +39,25 @@ export function buildHub(env) {
     logDir: path.join(config.dataDir, "logs"),
   });
   const monitorAdapter = createMonitorAdapter({ store, opsLogger });
+  const dedupeWindowMs = (Number(config.guard?.dedupeWindowMinutes) || 30) * 60 * 1000;
+  const snapshotStore = createSnapshotStore({
+    dataDir: path.join(config.dataDir, "trends"),
+    dedupeWindowMs,
+  });
   const trendsService = createTrendsService({
     dataDir: path.join(config.dataDir, "trends"),
     indexFlushDebounceMs: config.trends?.indexFlushDebounceMs ?? 0,
     opsLogger,
+    snapshotStore,
   });
-  const taskQueue = createTaskQueue({ dataDir: config.dataDir });
+  const taskQueue = createTaskQueue({
+    dataDir: config.dataDir,
+    snapshotStore,
+    dedupeWindowMs,
+    pacing: config.guard?.pacing,
+    quietWindow: config.guard?.quietWindow,
+    pollTierConfig: config.guard?.polling,
+  });
   const riskGuard = createRiskGuardService({
     store,
     config,
@@ -114,8 +128,9 @@ export function buildHub(env) {
     riskGuard,
     trendsService,
     taskQueue,
+    snapshotStore,
   });
-  return { hub, config, listingAdapter, riskGuard, trendsService, taskQueue, opsLogger };
+  return { hub, config, listingAdapter, riskGuard, trendsService, taskQueue, snapshotStore, opsLogger };
 }
 
 async function main() {

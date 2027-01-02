@@ -15,11 +15,231 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { writeJsonAtomicSync } from './trends.mjs';
+import {
+  DEFAULT_PACING_CONFIG,
+  DEFAULT_QUIET_WINDOW_CONFIG,
+  sampleHumanDelayMs,
+  evaluateQuietWindow,
+} from './risk-guard.mjs';
 
 const SHADE_RE = /shade/i;
 const HARD_RISK_RE = /(RGV587|FAIL_SYS_USER_VALIDATE|x5sec)/i;
 const OFFLINE_MS = 3 * 60 * 1000;
 const HOUR_MS = 3600 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
+const INACTIVE_STATUSES = new Set(['sold', 'off', 'delisted', 'offline', 'deleted', '已售', '已下架']);
+
+export const DEFAULT_POLL_TIER_CONFIG = {
+  intervalsMs: {
+    new: 30 * 60 * 1000,
+    hot: 60 * 60 * 1000,
+    warm: 120 * 60 * 1000,
+    cold: 240 * 60 * 1000,
+    zeroGrowth: 24 * HOUR_MS,
+  },
+  newAgeHours: 24,
+  hotMinWantDelta24: 5,
+  hotMinBrowseDelta24: 50,
+  warmMinWantDelta24: 1,
+  warmMinBrowseDelta24: 10,
+  zeroGrowthDemoteHours: 48,
+  zombieArchiveHours: 7 * 24,
+};
+
+function isFiniteNum(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/**
+ * 冷热分层轮询 + 僵尸淘汰 + approx_capped 封顶大爆款豁免纯函数
+ * - 封顶商品（approx_capped === true）在售态（onsale / unknown）严禁因表面增量为 0 降频或僵尸归档
+ * - 一旦 last_status 变为 sold / off 或人工忽略，立即停采归档
+ */
+export function evaluateItemPollPolicy({
+  dedupeState = null,
+  series = [],
+  isManuallyDismissed = false,
+  nowMs = Date.now(),
+  config = DEFAULT_POLL_TIER_CONFIG,
+  quietWindow = DEFAULT_QUIET_WINDOW_CONFIG,
+} = {}) {
+  const cfg = {
+    ...DEFAULT_POLL_TIER_CONFIG,
+    ...(config && typeof config === 'object' ? config : {}),
+    intervalsMs: {
+      ...DEFAULT_POLL_TIER_CONFIG.intervalsMs,
+      ...(config && typeof config === 'object' && config.intervalsMs ? config.intervalsMs : {}),
+    },
+  };
+
+  if (isManuallyDismissed) {
+    return {
+      tier: 'archived',
+      shouldPoll: false,
+      reason: 'manual_dismissed',
+      nextIntervalMs: null,
+      stagnantHours: 0,
+      approxCappedExempt: false,
+    };
+  }
+
+  const rawStatus = String(dedupeState?.last_status || 'unknown').trim().toLowerCase();
+  if (INACTIVE_STATUSES.has(rawStatus)) {
+    return {
+      tier: 'archived',
+      shouldPoll: false,
+      reason: 'inactive_status',
+      nextIntervalMs: null,
+      stagnantHours: 0,
+      approxCappedExempt: false,
+    };
+  }
+
+  const qw = evaluateQuietWindow(nowMs, quietWindow);
+  const applyQuiet = (baseMs) =>
+    qw.inQuietWindow && qw.mode === 'quarter' ? Math.round(baseMs * qw.intervalMultiplier) : baseMs;
+
+  const sorted = (Array.isArray(series) ? series : [])
+    .filter((p) => p && isFiniteNum(p.captured_at))
+    .slice()
+    .sort((a, b) => a.captured_at - b.captured_at);
+
+  const firstSeenAt = isFiniteNum(dedupeState?.first_seen_at)
+    ? dedupeState.first_seen_at
+    : sorted.length > 0
+      ? sorted[0].captured_at
+      : nowMs;
+  const ageHours = Math.max(0, (nowMs - firstSeenAt) / HOUR_MS);
+
+  // 计算 24h 增量与连续零增长时长
+  let deltaWant24 = 0;
+  let deltaBrowse24 = 0;
+  let stagnantHours = 0;
+
+  if (sorted.length > 0) {
+    const latest = sorted[sorted.length - 1];
+    const cutoff24 = nowMs - DAY_MS;
+    const windowPts = sorted.filter((p) => p.captured_at >= cutoff24);
+    const wantPts = windowPts.filter((p) => isFiniteNum(p.want_cnt));
+    const browsePts = windowPts.filter((p) => isFiniteNum(p.browse_cnt));
+    if (wantPts.length >= 2) {
+      deltaWant24 = Math.max(0, wantPts[wantPts.length - 1].want_cnt - wantPts[0].want_cnt);
+    }
+    if (browsePts.length >= 2) {
+      deltaBrowse24 = Math.max(0, browsePts[browsePts.length - 1].browse_cnt - browsePts[0].browse_cnt);
+    }
+
+    // 向前回溯数值完全未增长的最早点（分别跟踪最近非空 want_cnt 与 browse_cnt，避免列表空 browse_cnt 掩盖浏览增长）
+    let latestWant = null;
+    let latestBrowse = null;
+    for (let i = sorted.length - 1; i >= 0; i -= 1) {
+      if (latestWant === null && isFiniteNum(sorted[i].want_cnt)) latestWant = sorted[i].want_cnt;
+      if (latestBrowse === null && isFiniteNum(sorted[i].browse_cnt)) latestBrowse = sorted[i].browse_cnt;
+      if (latestWant !== null && latestBrowse !== null) break;
+    }
+
+    let flatStartTs = latest.captured_at;
+    for (let i = sorted.length - 2; i >= 0; i -= 1) {
+      const p = sorted[i];
+      const sameWant =
+        latestWant !== null && isFiniteNum(p.want_cnt) ? p.want_cnt === latestWant : true;
+      const sameBrowse =
+        latestBrowse !== null && isFiniteNum(p.browse_cnt) ? p.browse_cnt === latestBrowse : true;
+      if (sameWant && sameBrowse) {
+        flatStartTs = p.captured_at;
+      } else {
+        break;
+      }
+    }
+    stagnantHours = Math.max(0, (nowMs - flatStartTs) / HOUR_MS);
+  } else if (dedupeState) {
+    const lastActive = Math.max(
+      isFiniteNum(dedupeState.last_detail_at) ? dedupeState.last_detail_at : -Infinity,
+      isFiniteNum(dedupeState.last_list_at) ? dedupeState.last_list_at : -Infinity,
+      isFiniteNum(dedupeState.first_seen_at) ? dedupeState.first_seen_at : -Infinity,
+    );
+    if (Number.isFinite(lastActive)) {
+      stagnantHours = Math.max(0, (nowMs - lastActive) / HOUR_MS);
+    }
+  }
+
+  // 封顶大爆款豁免：在售/未知态下严禁因表面增量为 0 降频或僵尸归档
+  const isOnSaleOrUnknown =
+    rawStatus === 'onsale' || rawStatus === 'on_sale' || rawStatus === 'unknown' || rawStatus === '';
+  const isCappedExempt = Boolean(dedupeState?.approx_capped) && isOnSaleOrUnknown;
+
+  if (isCappedExempt) {
+    const baseMs =
+      deltaWant24 >= cfg.hotMinWantDelta24 || deltaBrowse24 >= cfg.hotMinBrowseDelta24
+        ? cfg.intervalsMs.hot
+        : cfg.intervalsMs.warm;
+    if (!qw.allowed) {
+      return {
+        tier: 'hot',
+        shouldPoll: false,
+        reason: 'quiet_hours_paused',
+        nextIntervalMs: baseMs,
+        stagnantHours,
+        approxCappedExempt: true,
+      };
+    }
+    return {
+      tier: 'hot',
+      shouldPoll: true,
+      reason: 'approx_capped_exempt',
+      nextIntervalMs: applyQuiet(baseMs),
+      stagnantHours,
+      approxCappedExempt: true,
+    };
+  }
+
+  // 非封顶商品：超期无动静僵尸归档（默认 7d）
+  if (stagnantHours >= cfg.zombieArchiveHours && deltaWant24 === 0 && deltaBrowse24 === 0) {
+    return {
+      tier: 'archived',
+      shouldPoll: false,
+      reason: 'zombie_archived',
+      nextIntervalMs: null,
+      stagnantHours,
+      approxCappedExempt: false,
+    };
+  }
+
+  // 连续 48~72h 零增长降频至 24h
+  if (stagnantHours >= cfg.zeroGrowthDemoteHours && deltaWant24 === 0 && deltaBrowse24 === 0) {
+    return {
+      tier: 'cold_demoted',
+      shouldPoll: qw.allowed,
+      reason: qw.allowed ? 'zero_growth_demoted' : 'quiet_hours_paused',
+      nextIntervalMs: applyQuiet(cfg.intervalsMs.zeroGrowth),
+      stagnantHours,
+      approxCappedExempt: false,
+    };
+  }
+
+  let tier = 'cold';
+  let baseMs = cfg.intervalsMs.cold;
+  if (ageHours <= cfg.newAgeHours) {
+    tier = 'new';
+    baseMs = cfg.intervalsMs.new;
+  } else if (deltaWant24 >= cfg.hotMinWantDelta24 || deltaBrowse24 >= cfg.hotMinBrowseDelta24) {
+    tier = 'hot';
+    baseMs = cfg.intervalsMs.hot;
+  } else if (deltaWant24 >= cfg.warmMinWantDelta24 || deltaBrowse24 >= cfg.warmMinBrowseDelta24) {
+    tier = 'warm';
+    baseMs = cfg.intervalsMs.warm;
+  }
+
+  return {
+    tier,
+    shouldPoll: qw.allowed,
+    reason: qw.allowed ? null : 'quiet_hours_paused',
+    nextIntervalMs: applyQuiet(baseMs),
+    stagnantHours,
+    approxCappedExempt: false,
+  };
+}
 
 function sha256Hex(str) {
   return crypto.createHash('sha256').update(String(str || '')).digest('hex');
@@ -31,12 +251,21 @@ function safeEqualHex(a, b) {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
-/** 服务端人味节拍延迟：70% 6-14s / 20% 15-28s / 10% 45-90s */
-export function pickServerDueDelayMs() {
-  const r = Math.random();
-  if (r < 0.7) return Math.floor(6000 + Math.random() * 8000);
-  if (r < 0.9) return Math.floor(15000 + Math.random() * 13000);
-  return Math.floor(45000 + Math.random() * 45000);
+/** 服务端人味节拍延迟：默认 70% 6-14s / 20% 15-28s / 10% 45-90s（支持外置配置与注入 RNG） */
+export function pickServerDueDelayMs({
+  pacing = DEFAULT_PACING_CONFIG,
+  randomImpl = Math.random,
+  quietWindow = null,
+  nowMs = Date.now(),
+} = {}) {
+  const baseMs = sampleHumanDelayMs({ pacing, randomImpl });
+  if (quietWindow) {
+    const qw = evaluateQuietWindow(nowMs, quietWindow);
+    if (qw.inQuietWindow && qw.mode === 'quarter') {
+      return Math.round(baseMs * qw.intervalMultiplier);
+    }
+  }
+  return baseMs;
 }
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -52,6 +281,12 @@ export class TaskQueue {
     shadeEscalationCount = 3,
     finishedRetentionHours = 72,
     maxFinishedTasks = 500,
+    snapshotStore = null,
+    dedupeWindowMs = DEFAULT_DEDUPE_WINDOW_MS,
+    pacing = DEFAULT_PACING_CONFIG,
+    quietWindow = { ...DEFAULT_QUIET_WINDOW_CONFIG, enabled: false },
+    pollTierConfig = DEFAULT_POLL_TIER_CONFIG,
+    randomImpl = Math.random,
   } = {}) {
     this.dataDir = dataDir;
     this.leaseSec = leaseSec;
@@ -61,6 +296,15 @@ export class TaskQueue {
     this.shadeEscalationCount = shadeEscalationCount;
     this.finishedRetentionHours = finishedRetentionHours;
     this.maxFinishedTasks = maxFinishedTasks;
+    this.snapshotStore = snapshotStore;
+    this.dedupeWindowMs =
+      Number.isFinite(dedupeWindowMs) && dedupeWindowMs >= 0
+        ? dedupeWindowMs
+        : DEFAULT_DEDUPE_WINDOW_MS;
+    this.pacing = pacing || DEFAULT_PACING_CONFIG;
+    this.quietWindow = quietWindow || { ...DEFAULT_QUIET_WINDOW_CONFIG, enabled: false };
+    this.pollTierConfig = pollTierConfig || DEFAULT_POLL_TIER_CONFIG;
+    this.randomImpl = typeof randomImpl === 'function' ? randomImpl : Math.random;
 
     fs.mkdirSync(this.dataDir, { recursive: true });
     this.workersPath = path.join(this.dataDir, 'workers.json');
@@ -70,6 +314,69 @@ export class TaskQueue {
     this.taskStore = this._loadJson(this.tasksPath, { nextId: 1, tasks: [] });
 
     this._lock = Promise.resolve();
+  }
+
+  _nextDueDelayMs(nowMs = Date.now()) {
+    return pickServerDueDelayMs({
+      pacing: this.pacing,
+      randomImpl: this.randomImpl,
+      quietWindow: this.quietWindow,
+      nowMs,
+    });
+  }
+
+  /**
+   * 评估指定单品的冷热分层轮询与封顶豁免策略
+   */
+  evaluateItemPolling(itemId, { snapshotStore = null, isManuallyDismissed = false, nowMs = Date.now() } = {}) {
+    const store = snapshotStore || this.snapshotStore;
+    const dedupeState = store && typeof store.getDedupeState === 'function' ? store.getDedupeState(itemId) : null;
+    const series =
+      store && typeof store.getItemSeries === 'function'
+        ? store.getItemSeries(itemId, 0)
+        : [];
+    return evaluateItemPollPolicy({
+      dedupeState,
+      series,
+      isManuallyDismissed,
+      nowMs,
+      config: this.pollTierConfig,
+      quietWindow: this.quietWindow,
+    });
+  }
+
+  /**
+   * 派活层 30 分钟分层去重判定：
+   * - last_detail_at 在 30m 内：跳过重复 item_detail 与该单品列表任务
+   * - 仅 last_list_at 在 30m 内：仅跳过同级列表重复派活，绝不阻断 item_detail 升级派发
+   */
+  _getDispatchDedupeReason(task, store, nowMs) {
+    if (!store || typeof store.getDedupeState !== 'function') return null;
+    const withinWindow = (ts) =>
+      typeof ts === 'number' && Number.isFinite(ts) && nowMs >= ts && nowMs - ts < this.dedupeWindowMs;
+
+    if (task.kind === 'item_detail') {
+      const state = store.getDedupeState(task.ref);
+      if (state && withinWindow(state.last_detail_at)) {
+        return 'dedupe_detail_30m';
+      }
+      return null;
+    }
+
+    if (task.kind === 'seller_list' || task.kind === 'search_radar') {
+      const itemKey = task.item_id || task.ref;
+      const state = store.getDedupeState(itemKey);
+      if (state && (withinWindow(state.last_detail_at) || withinWindow(state.last_list_at))) {
+        return 'dedupe_list_30m';
+      }
+      if (task.kind === 'seller_list' && !state && typeof store.getSellerItems === 'function') {
+        const sellerItems = store.getSellerItems(task.ref, nowMs - this.dedupeWindowMs);
+        if (Array.isArray(sellerItems) && sellerItems.some((it) => withinWindow(it.last_seller_list_at))) {
+          return 'dedupe_seller_list_30m';
+        }
+      }
+    }
+    return null;
   }
 
   _withLock(fn) {
@@ -214,27 +521,41 @@ export class TaskQueue {
     });
   }
 
-  /** 入队任务（自动跳过 Tier C 停采商品；由服务端写入 due_at_ms 控节奏） */
+  /** 入队任务（自动跳过 Tier C / 已下架 / 僵尸归档商品；由服务端写入 due_at_ms 控节奏） */
   async enqueueTask({
     kind,
     ref,
     url,
+    item_id = null,
     want = ['images', 'browse_cnt', 'want_cnt', 'title', 'price', 'desc'],
     dueAtMs = null,
     click_on_sale_tab = false,
     isItemStopped = null,
+    snapshotStore = null,
     nowMs = Date.now(),
   }) {
     return this._withLock(() => {
       if (kind === 'item_detail' && typeof isItemStopped === 'function' && isItemStopped(ref)) {
         return { skipped: true, reason: 'TIER_C_OR_INACTIVE' };
       }
+      const activeStore = snapshotStore || this.snapshotStore;
+      if (kind === 'item_detail' && activeStore) {
+        const pollVerdict = this.evaluateItemPolling(ref, {
+          snapshotStore: activeStore,
+          isManuallyDismissed: false,
+          nowMs,
+        });
+        if (pollVerdict.tier === 'archived') {
+          return { skipped: true, reason: pollVerdict.reason.toUpperCase() };
+        }
+      }
       const id = this.taskStore.nextId;
       this.taskStore.nextId += 1;
       const task = {
         id,
-        kind, // 'seller_list' | 'item_detail'
+        kind, // 'seller_list' | 'search_radar' | 'item_detail'
         ref: String(ref),
+        item_id: item_id != null ? String(item_id) : null,
         url: String(url),
         want,
         click_on_sale_tab: Boolean(click_on_sale_tab),
@@ -246,7 +567,7 @@ export class TaskQueue {
         last_lease_id: null,
         attempts: 0,
         verify_miss: 0,
-        due_at_ms: typeof dueAtMs === 'number' ? dueAtMs : nowMs + pickServerDueDelayMs(),
+        due_at_ms: typeof dueAtMs === 'number' ? dueAtMs : nowMs + this._nextDueDelayMs(nowMs),
         result: null,
         err: null,
         created_at: new Date(nowMs).toISOString(),
@@ -296,7 +617,7 @@ export class TaskQueue {
           t.err = 'lease_timeout_max_attempts';
         } else {
           t.state = 'pending';
-          t.due_at_ms = nowMs + pickServerDueDelayMs();
+          t.due_at_ms = nowMs + this._nextDueDelayMs(nowMs);
           t.err = 'lease_timeout';
         }
         t.updated_at = new Date(nowMs).toISOString();
@@ -314,17 +635,22 @@ export class TaskQueue {
     return this._withLock(() => this._sweepExpiredLeases(nowMs, guard));
   }
 
-  /** GET /api/worker/task：过 RiskGuard 门禁与配额后派活，无活或受阻返回 null (204) */
-  async leaseNextTask({ worker_id, guard, isItemStopped = null, nowMs = Date.now() }) {
+  /** GET /api/worker/task：过凌晨休眠 + 派活分层去重 + RiskGuard 门禁与配额后派活，无活或受阻返回 null (204) */
+  async leaseNextTask({ worker_id, guard, isItemStopped = null, snapshotStore = null, nowMs = Date.now() }) {
     return this._withLock(async () => {
       await this._sweepExpiredLeases(nowMs, guard);
       const w = this.workers[worker_id];
       if (!w || w.state === 'expired') return null;
 
+      // 凌晨休眠窗（mode === 'pause' 时暂停派活）
+      const qw = evaluateQuietWindow(nowMs, this.quietWindow);
+      if (!qw.allowed) return null;
+
       // 单窗口串行：若该 worker 已有在途任务，不再并发派发
       const busy = this.taskStore.tasks.some((t) => t.state === 'leased' && t.worker_id === worker_id);
       if (busy) return null;
 
+      const activeStore = snapshotStore || this.snapshotStore;
       const candidates = this.taskStore.tasks
         .filter((t) => t.state === 'pending' && t.due_at_ms <= nowMs)
         .sort((a, b) => a.due_at_ms - b.due_at_ms);
@@ -333,6 +659,30 @@ export class TaskQueue {
         if (task.kind === 'item_detail' && typeof isItemStopped === 'function' && isItemStopped(task.ref)) {
           task.state = 'skipped';
           task.err = 'tier_c_stopped';
+          task.updated_at = new Date(nowMs).toISOString();
+          this._saveTasks();
+          continue;
+        }
+
+        if (task.kind === 'item_detail' && activeStore) {
+          const pollVerdict = this.evaluateItemPolling(task.ref, {
+            snapshotStore: activeStore,
+            isManuallyDismissed: false,
+            nowMs,
+          });
+          if (pollVerdict.tier === 'archived') {
+            task.state = 'skipped';
+            task.err = pollVerdict.reason;
+            task.updated_at = new Date(nowMs).toISOString();
+            this._saveTasks();
+            continue;
+          }
+        }
+
+        const dedupeReason = this._getDispatchDedupeReason(task, activeStore, nowMs);
+        if (dedupeReason) {
+          task.state = 'skipped';
+          task.err = dedupeReason;
           task.updated_at = new Date(nowMs).toISOString();
           this._saveTasks();
           continue;
@@ -347,7 +697,9 @@ export class TaskQueue {
             reason === 'PROBE_STALE_OR_MISSING' ||
             reason === 'EGRESS_FAIL_CLOSED_OR_UNISOLATED' ||
             reason === 'OPEN_MANUAL_ACK_REQUIRED' ||
-            reason === 'COOLDOWN_ACTIVE'
+            reason === 'COOLDOWN_ACTIVE' ||
+            reason === 'BURST_COOLDOWN_ACTIVE' ||
+            reason === 'QUIET_HOURS_PAUSED'
           ) {
             break;
           }
@@ -504,6 +856,20 @@ export class TaskQueue {
           task.last_worker_id = worker_id;
           task.last_lease_id = activeLeaseId;
           task.err = 'gone';
+        } else if (error === 'fetch_failed' || error === 'empty_page' || error === 'http_error') {
+          // 实际已发出请求但返回失败/空页：计入实际请求配额与 burst_count
+          await this._reportOutcome(guard, {
+            egressId: w.egress_id,
+            source: 'ext_worker',
+            action: effectiveAction,
+            outcome: 'fail',
+            riskCode: String(error).toUpperCase(),
+            leaseId: activeLeaseId,
+          });
+          task.attempts += 1;
+          task.state = task.attempts >= this.maxAttempts ? 'failed' : 'pending';
+          task.due_at_ms = nowMs + this._nextDueDelayMs(nowMs);
+          task.err = error;
         } else {
           await this._reportOutcome(guard, {
             egressId: w.egress_id,
@@ -515,7 +881,7 @@ export class TaskQueue {
           });
           task.attempts += 1;
           task.state = task.attempts >= this.maxAttempts ? 'failed' : 'pending';
-          task.due_at_ms = nowMs + pickServerDueDelayMs();
+          task.due_at_ms = nowMs + this._nextDueDelayMs(nowMs);
           task.err = error || 'timeout';
         }
 

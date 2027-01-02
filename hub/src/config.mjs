@@ -148,8 +148,70 @@ export function loadHubConfig(env = process.env) {
       listPerDay: readInteger(source, ["XY_GUARD_LIST_PER_DAY"], 120, { min: 1, max: 5000 }),
       probeTtlSec: readInteger(source, ["XY_GUARD_PROBE_TTL_SEC"], 300, { min: 10, max: 3600 }),
       maxIngestBatch: readInteger(source, ["XY_GUARD_MAX_INGEST_BATCH"], 200, { min: 1, max: 1000 }),
+      maxFutureDriftMs: readInteger(source, ["XY_INGEST_MAX_FUTURE_DRIFT_MS"], 300000, { min: 1000, max: 86400000 }),
+      batchIdCacheMax: readInteger(source, ["XY_INGEST_BATCH_CACHE_MAX"], 2000, { min: 1, max: 50000 }),
+      batchIdCacheTtlMs: readInteger(source, ["XY_INGEST_BATCH_CACHE_TTL_MS"], 600000, { min: 1000, max: 86400000 }),
+      dedupeWindowMinutes: readInteger(source, ["XY_DEDUPE_WINDOW_MIN"], 30, { min: 1, max: 1440 }),
       sellerEgressId: readString(source, ["XY_GUARD_SELLER_EGRESS_ID"], "egress-seller-default"),
       monitorEgressId: readString(source, ["XY_GUARD_MONITOR_EGRESS_ID"], "egress-monitor-default"),
+      pacing: {
+        tiers: [
+          {
+            weight: 0.7,
+            minMs: readInteger(source, ["XY_GUARD_PACING_FAST_MIN_MS"], 6000, { min: 0, max: 300000 }),
+            maxMs: readInteger(source, ["XY_GUARD_PACING_FAST_MAX_MS"], 14000, { min: 0, max: 300000 }),
+          },
+          {
+            weight: 0.2,
+            minMs: readInteger(source, ["XY_GUARD_PACING_MID_MIN_MS"], 15000, { min: 0, max: 300000 }),
+            maxMs: readInteger(source, ["XY_GUARD_PACING_MID_MAX_MS"], 28000, { min: 0, max: 300000 }),
+          },
+          {
+            weight: 0.1,
+            minMs: readInteger(source, ["XY_GUARD_PACING_SLOW_MIN_MS"], 45000, { min: 0, max: 600000 }),
+            maxMs: readInteger(source, ["XY_GUARD_PACING_SLOW_MAX_MS"], 90000, { min: 0, max: 600000 }),
+          },
+        ],
+      },
+      burst: {
+        enabled: readBoolean(source, ["XY_GUARD_BURST_ENABLED"], true),
+        listMin: readInteger(source, ["XY_GUARD_BURST_LIST_MIN"], 8, { min: 1, max: 500 }),
+        listMax: readInteger(source, ["XY_GUARD_BURST_LIST_MAX"], 15, { min: 1, max: 500 }),
+        detailMin: readInteger(source, ["XY_GUARD_BURST_DETAIL_MIN"], 3, { min: 1, max: 500 }),
+        detailMax: readInteger(source, ["XY_GUARD_BURST_DETAIL_MAX"], 5, { min: 1, max: 500 }),
+        cooldownMinMs:
+          readInteger(source, ["XY_GUARD_BURST_COOLDOWN_MIN_SEC"], 25 * 60, { min: 1, max: 86400 }) * 1000,
+        cooldownMaxMs:
+          readInteger(source, ["XY_GUARD_BURST_COOLDOWN_MAX_SEC"], 45 * 60, { min: 1, max: 86400 }) * 1000,
+      },
+      quietWindow: {
+        enabled: readBoolean(source, ["XY_GUARD_QUIET_ENABLED"], true),
+        startHour: readInteger(source, ["XY_GUARD_QUIET_START_HOUR"], 1, { min: 0, max: 23 }),
+        endHour: readInteger(source, ["XY_GUARD_QUIET_END_HOUR"], 7, { min: 0, max: 23 }),
+        mode: readString(source, ["XY_GUARD_QUIET_MODE"], "pause"),
+        quarterMultiplier: readInteger(source, ["XY_GUARD_QUIET_QUARTER_MULTIPLIER"], 4, { min: 1, max: 24 }),
+        timezoneOffsetMin:
+          readString(source, ["XY_GUARD_QUIET_TZ_OFFSET_MIN"], null) !== null
+            ? readInteger(source, ["XY_GUARD_QUIET_TZ_OFFSET_MIN"], 0, { min: -720, max: 840 })
+            : null,
+        enforceInGuard: readBoolean(source, ["XY_GUARD_QUIET_ENFORCE_IN_GUARD"], false),
+      },
+      polling: {
+        intervalsMs: {
+          new: readInteger(source, ["XY_POLL_NEW_MIN"], 30, { min: 1, max: 1440 }) * 60 * 1000,
+          hot: readInteger(source, ["XY_POLL_HOT_MIN"], 60, { min: 1, max: 1440 }) * 60 * 1000,
+          warm: readInteger(source, ["XY_POLL_WARM_MIN"], 120, { min: 1, max: 1440 }) * 60 * 1000,
+          cold: readInteger(source, ["XY_POLL_COLD_MIN"], 240, { min: 1, max: 1440 }) * 60 * 1000,
+          zeroGrowth: readInteger(source, ["XY_POLL_ZERO_GROWTH_HOURS"], 24, { min: 1, max: 168 }) * 3600 * 1000,
+        },
+        newAgeHours: readInteger(source, ["XY_POLL_NEW_AGE_HOURS"], 24, { min: 1, max: 168 }),
+        hotMinWantDelta24: readInteger(source, ["XY_POLL_HOT_MIN_WANT_DELTA24"], 5, { min: 1, max: 1000 }),
+        hotMinBrowseDelta24: readInteger(source, ["XY_POLL_HOT_MIN_BROWSE_DELTA24"], 50, { min: 1, max: 10000 }),
+        warmMinWantDelta24: readInteger(source, ["XY_POLL_WARM_MIN_WANT_DELTA24"], 1, { min: 0, max: 1000 }),
+        warmMinBrowseDelta24: readInteger(source, ["XY_POLL_WARM_MIN_BROWSE_DELTA24"], 10, { min: 0, max: 10000 }),
+        zeroGrowthDemoteHours: readInteger(source, ["XY_POLL_ZERO_GROWTH_DEMOTE_HOURS"], 48, { min: 1, max: 720 }),
+        zombieArchiveHours: readInteger(source, ["XY_POLL_ZOMBIE_ARCHIVE_HOURS"], 168, { min: 24, max: 2160 }),
+      },
     },
     trends: {
       indexFlushDebounceMs: readInteger(source, ["XY_TRENDS_FLUSH_DEBOUNCE_MS"], 2000, { min: 0, max: 60000 }),

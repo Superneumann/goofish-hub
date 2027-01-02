@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { validateIngestBatch, createBatchIdCache } from "./ingest-contract.mjs";
 
 const SERVICE_NAME = "xianyu-hub";
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -140,6 +141,7 @@ export function createHubServer({
   riskGuard = null,
   trendsService = null,
   taskQueue = null,
+  snapshotStore = null,
 } = {}) {
   const settings = config && typeof config === "object" ? config : {};
   requireDependency("store", store, ["appendEvent", "listEvents", "readHandoffs", "writeHandoffs"]);
@@ -206,6 +208,25 @@ export function createHubServer({
       "resetWorkerState",
     ]);
   }
+  const activeSnapshotStore =
+    snapshotStore !== null
+      ? snapshotStore
+      : trendsService && typeof trendsService === "object" && trendsService.snapshotStore
+        ? trendsService.snapshotStore
+        : null;
+  if (activeSnapshotStore !== null) {
+    requireDependency("snapshotStore", activeSnapshotStore, [
+      "appendBatch",
+      "getDedupeState",
+      "getItemSeries",
+      "getSellerItems",
+      "pruneBefore",
+    ]);
+  }
+  const batchIdCache = createBatchIdCache({
+    maxEntries: config?.guard?.batchIdCacheMax ?? 2000,
+    ttlMs: config?.guard?.batchIdCacheTtlMs ?? 600000,
+  });
 
   function requireService(name, value) {
     if (value === null) {
@@ -508,6 +529,41 @@ export function createHubServer({
     if (!workerId || token === "" || !taskQueue.verifyWorkerToken(workerId, token)) {
       throw httpError(401, "invalid_worker_token");
     }
+  }
+
+  function requireBatchIngestAuth(req) {
+    const hubExpected = configuredHubToken();
+    const ingestExpected = configuredIngestToken();
+    const hasWorkers = Boolean(
+      taskQueue && typeof taskQueue.getWorkersOverview === "function" && taskQueue.getWorkersOverview().length > 0,
+    );
+    if (hubExpected === "" && ingestExpected === "" && !hasWorkers) {
+      throw httpError(503, "ingest_token_not_configured");
+    }
+
+    let hubProvided = headerToken(req, "x-hub-token");
+    if (hubProvided === "") {
+      const authorization = headerToken(req, "authorization");
+      if (authorization.toLowerCase().startsWith("bearer ")) {
+        hubProvided = authorization.slice(7).trim();
+      }
+    }
+    if (hubExpected !== "" && hubProvided !== "" && safeTokenEqual(hubExpected, hubProvided)) {
+      return;
+    }
+
+    const ingestProvided = headerToken(req, "x-hub-ingest-token");
+    if (ingestExpected !== "" && ingestProvided !== "" && safeTokenEqual(ingestExpected, ingestProvided)) {
+      return;
+    }
+
+    const workerToken = headerToken(req, "x-worker-token");
+    const workerId = headerToken(req, "x-worker-id").trim();
+    if (workerToken !== "" && workerId !== "" && taskQueue && taskQueue.verifyWorkerToken(workerId, workerToken)) {
+      return;
+    }
+
+    throw httpError(401, "unauthorized");
   }
 
   function verifyLoopbackOrigin(req, { allowExtensionOrigin = false } = {}) {
@@ -828,6 +884,7 @@ export function createHubServer({
     const task = await taskQueue.leaseNextTask({
       worker_id: workerId,
       guard: guardService,
+      snapshotStore: activeSnapshotStore,
       isItemStopped: (id) => (trendsService ? trendsService.isItemStopped(id) : false),
     });
     if (task === null || task === undefined) {
@@ -974,6 +1031,55 @@ export function createHubServer({
       }
     }
     sendJson(res, 200, { ok: true, ingested });
+  }
+
+  async function handleIngestBatch(req, res) {
+    requireBatchIngestAuth(req);
+    const storeService = requireService("snapshot_store", activeSnapshotStore);
+    const payload = await readJsonBody(req);
+    const nowMs = Date.now();
+    const validation = validateIngestBatch(payload, {
+      nowMs,
+      maxBatchSize: Number(config?.guard?.maxIngestBatch) || 200,
+      maxFutureDriftMs: Number(config?.guard?.maxFutureDriftMs) || 300000,
+    });
+    if (!validation.ok) {
+      throw httpError(validation.statusCode, validation.error);
+    }
+
+    if (validation.batch_id !== null) {
+      const cached = batchIdCache.get(validation.batch_id, nowMs);
+      if (cached !== null) {
+        return sendJson(res, 200, cached);
+      }
+    }
+
+    // 配额解耦铁律：本路由与 source_origin 绝不调用或扣减 risk-guard.mjs 出口额度与 burst_count
+    const dedupeWindowMs = (Number(config?.guard?.dedupeWindowMinutes) || 30) * 60 * 1000;
+    const storeResult = storeService.appendBatch(validation.validItems, { dedupeWindowMs });
+
+    if (
+      trendsService !== null &&
+      typeof trendsService.applyNormalizedSnapshots === "function" &&
+      Array.isArray(storeResult.acceptedRecords) &&
+      storeResult.acceptedRecords.length > 0
+    ) {
+      trendsService.applyNormalizedSnapshots(storeResult.acceptedRecords, { nowMs });
+    }
+
+    const responseBody = {
+      ok: true,
+      ...(validation.batch_id !== null ? { batch_id: validation.batch_id } : {}),
+      accepted: storeResult.accepted,
+      deduped: storeResult.deduped,
+      rejected: validation.rejected,
+    };
+
+    if (validation.batch_id !== null) {
+      batchIdCache.set(validation.batch_id, responseBody, nowMs);
+    }
+
+    return sendJson(res, 200, responseBody);
   }
 
   async function handleGuardHostProbeV31(req, res) {
@@ -1128,6 +1234,7 @@ export function createHubServer({
     if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
       const allowExtensionOrigin =
         pathname === "/api/ingest/passive" ||
+        pathname === "/api/ingest/batch" ||
         pathname === "/api/v1/ingest/passive" ||
         pathname.startsWith("/api/worker/");
       verifyLoopbackOrigin(req, { allowExtensionOrigin });
@@ -1305,6 +1412,13 @@ export function createHubServer({
         return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
       }
       return handleIngestPassiveV31(req, res);
+    }
+
+    if (pathname === "/api/ingest/batch") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleIngestBatch(req, res);
     }
 
     if (pathname === "/api/guard/probe/host") {

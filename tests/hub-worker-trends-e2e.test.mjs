@@ -55,6 +55,7 @@ async function startHub(t, envOverrides = {}) {
     XY_HUB_TOKEN: HUB_TOKEN,
     XY_INGEST_TOKEN: INGEST_TOKEN,
     XY_GUARD_DETAIL_PER_HOUR: "100",
+    XY_GUARD_QUIET_MODE: "off",
     ...envOverrides,
   });
   const bound = await built.hub.start();
@@ -488,6 +489,7 @@ test("详情日配额 45 停派不影响 list 任务，迟到旧 lease_id 返回
   const ctx = await startHub(t, {
     XY_GUARD_DETAIL_PER_HOUR: "100",
     XY_GUARD_DETAIL_PER_DAY: "45",
+    XY_GUARD_BURST_ENABLED: "false",
   });
   const { egressId } = await setupWorker(ctx);
   await setupProbes(ctx, { egressId });

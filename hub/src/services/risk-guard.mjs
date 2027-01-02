@@ -14,6 +14,153 @@ const PROTECTED_NEVER_RESTART = ["ydisks_seller_engine"];
 export const RISK_CODE_RE = /(RGV587|FAIL_SYS_USER_VALIDATE|x5sec)/i;
 export const BACKOFF_HOURS = [1, 6, 24];
 
+export const DEFAULT_PACING_CONFIG = {
+  tiers: [
+    { weight: 0.7, minMs: 6000, maxMs: 14000 },
+    { weight: 0.2, minMs: 15000, maxMs: 28000 },
+    { weight: 0.1, minMs: 45000, maxMs: 90000 },
+  ],
+};
+
+export const DEFAULT_BURST_CONFIG = {
+  enabled: true,
+  listMin: 8,
+  listMax: 15,
+  detailMin: 3,
+  detailMax: 5,
+  cooldownMinMs: 25 * 60 * 1000,
+  cooldownMaxMs: 45 * 60 * 1000,
+};
+
+export const DEFAULT_QUIET_WINDOW_CONFIG = {
+  enabled: true,
+  startHour: 1,
+  endHour: 7,
+  mode: "pause",
+  quarterMultiplier: 4,
+  timezoneOffsetMin: null,
+  enforceInGuard: false,
+};
+
+function clampUnitRandom(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n >= 1) return 0.999999999;
+  return n;
+}
+
+/**
+ * 外置可配置的非均匀人味节拍采样（默认 70% 6~14s / 20% 15~28s / 10% 45~90s）
+ * 支持注入确定性 randomImpl 以便单测。
+ */
+export function sampleHumanDelayMs({ pacing = DEFAULT_PACING_CONFIG, randomImpl = Math.random } = {}) {
+  const rawTiers =
+    pacing && typeof pacing === "object" && Array.isArray(pacing.tiers) && pacing.tiers.length > 0
+      ? pacing.tiers
+      : DEFAULT_PACING_CONFIG.tiers;
+  const tiers = rawTiers
+    .filter(
+      (t) =>
+        t &&
+        typeof t === "object" &&
+        Number.isFinite(t.weight) &&
+        t.weight > 0 &&
+        Number.isFinite(t.minMs) &&
+        Number.isFinite(t.maxMs) &&
+        t.maxMs >= t.minMs,
+    );
+  const activeTiers = tiers.length > 0 ? tiers : DEFAULT_PACING_CONFIG.tiers;
+  const totalWeight = activeTiers.reduce((acc, t) => acc + t.weight, 0);
+  const roll = clampUnitRandom(typeof randomImpl === "function" ? randomImpl() : Math.random()) * totalWeight;
+
+  let cursor = 0;
+  for (const tier of activeTiers) {
+    const end = cursor + tier.weight;
+    if (roll < end || tier === activeTiers[activeTiers.length - 1]) {
+      const frac = tier.weight > 0 ? Math.min(1, Math.max(0, (roll - cursor) / tier.weight)) : 0;
+      return Math.round(tier.minMs + frac * (tier.maxMs - tier.minMs));
+    }
+    cursor = end;
+  }
+  return activeTiers[0].minMs;
+}
+
+/**
+ * 评估凌晨休眠窗（默认 01:00–07:00，支持 pause 休眠 / quarter 降频至 1/4 / off 关闭）
+ */
+export function evaluateQuietWindow(nowMs = Date.now(), quietConfig = DEFAULT_QUIET_WINDOW_CONFIG) {
+  const cfg = { ...DEFAULT_QUIET_WINDOW_CONFIG, ...(quietConfig && typeof quietConfig === "object" ? quietConfig : {}) };
+  const mode = typeof cfg.mode === "string" ? cfg.mode.trim().toLowerCase() : "pause";
+  if (!cfg.enabled || mode === "off") {
+    return { inQuietWindow: false, allowed: true, mode, intervalMultiplier: 1, reason: null };
+  }
+
+  const ts = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const hour = Number.isFinite(cfg.timezoneOffsetMin)
+    ? new Date(ts + cfg.timezoneOffsetMin * 60_000).getUTCHours()
+    : new Date(ts).getHours();
+
+  const startHour = Number.isInteger(cfg.startHour) ? cfg.startHour : 1;
+  const endHour = Number.isInteger(cfg.endHour) ? cfg.endHour : 7;
+  const inWindow =
+    startHour === endHour
+      ? false
+      : startHour < endHour
+        ? hour >= startHour && hour < endHour
+        : hour >= startHour || hour < endHour;
+
+  if (!inWindow) {
+    return { inQuietWindow: false, allowed: true, mode, intervalMultiplier: 1, reason: null };
+  }
+
+  if (mode === "quarter") {
+    const mult = Number.isFinite(cfg.quarterMultiplier) && cfg.quarterMultiplier > 0 ? cfg.quarterMultiplier : 4;
+    return {
+      inQuietWindow: true,
+      allowed: true,
+      mode: "quarter",
+      intervalMultiplier: mult,
+      reason: "QUIET_HOURS_QUARTER",
+    };
+  }
+
+  return {
+    inQuietWindow: true,
+    allowed: false,
+    mode: "pause",
+    intervalMultiplier: Infinity,
+    reason: "QUIET_HOURS_PAUSED",
+  };
+}
+
+function sampleIntRange(minVal, maxVal, randomImpl) {
+  const lo = Math.max(1, Math.trunc(Number(minVal) || 1));
+  const hi = Math.max(lo, Math.trunc(Number(maxVal) || lo));
+  if (lo === hi) return lo;
+  const r = clampUnitRandom(typeof randomImpl === "function" ? randomImpl() : Math.random());
+  return lo + Math.floor(r * (hi - lo + 1));
+}
+
+function sampleMsRange(minMs, maxMs, randomImpl) {
+  const lo = Math.max(1000, Math.trunc(Number(minMs) || 1000));
+  const hi = Math.max(lo, Math.trunc(Number(maxMs) || lo));
+  if (lo === hi) return lo;
+  const r = clampUnitRandom(typeof randomImpl === "function" ? randomImpl() : Math.random());
+  return Math.round(lo + r * (hi - lo));
+}
+
+function emptyBurstState() {
+  return {
+    burst_count: 0,
+    list_burst_count: 0,
+    detail_burst_count: 0,
+    list_limit: null,
+    detail_limit: null,
+    cooldown_until: null,
+    last_task_at: null,
+  };
+}
+
 function httpError(message, statusCode) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -240,6 +387,7 @@ function createEgressEntry(egressId) {
     public_ip_masked: "unknown",
     public_ip_hash: null,
     backoff: { level: 0, last_risk_at: null, last_cooldown_until: null },
+    burst: emptyBurstState(),
     timestamps: { detail: [], list: [] },
     pending_leases: {},
     cooldown_history: [],
@@ -280,6 +428,25 @@ export function createRiskGuardService({
     lease_ttl_ms: toFiniteNumber(guardConfig.leaseTtlMs) || 600000,
     max_ingest_batch: toFiniteNumber(guardConfig.maxIngestBatch) || 200,
   };
+  const pacingPolicy =
+    guardConfig.pacing && typeof guardConfig.pacing === "object"
+      ? guardConfig.pacing
+      : DEFAULT_PACING_CONFIG;
+  const rawBurst = guardConfig.burst && typeof guardConfig.burst === "object" ? guardConfig.burst : {};
+  const burstPolicy = {
+    enabled: rawBurst.enabled !== undefined ? Boolean(rawBurst.enabled) : DEFAULT_BURST_CONFIG.enabled,
+    listMin: Math.max(1, toFiniteNumber(rawBurst.listMin) || DEFAULT_BURST_CONFIG.listMin),
+    listMax: Math.max(1, toFiniteNumber(rawBurst.listMax) || DEFAULT_BURST_CONFIG.listMax),
+    detailMin: Math.max(1, toFiniteNumber(rawBurst.detailMin) || DEFAULT_BURST_CONFIG.detailMin),
+    detailMax: Math.max(1, toFiniteNumber(rawBurst.detailMax) || DEFAULT_BURST_CONFIG.detailMax),
+    cooldownMinMs: Math.max(1000, toFiniteNumber(rawBurst.cooldownMinMs) || DEFAULT_BURST_CONFIG.cooldownMinMs),
+    cooldownMaxMs: Math.max(1000, toFiniteNumber(rawBurst.cooldownMaxMs) || DEFAULT_BURST_CONFIG.cooldownMaxMs),
+  };
+  const rawQuiet =
+    guardConfig.quietWindow && typeof guardConfig.quietWindow === "object"
+      ? guardConfig.quietWindow
+      : {};
+  const quietPolicy = { ...DEFAULT_QUIET_WINDOW_CONFIG, ...rawQuiet };
   const resolvedDataDir = isNonEmptyString(dataDir) ? path.resolve(dataDir) : null;
 
   function nowMs() {
@@ -371,6 +538,31 @@ export function createRiskGuardService({
     }
     if (!entry.backoff || typeof entry.backoff !== "object") {
       entry.backoff = { level: 0, last_risk_at: null, last_cooldown_until: null };
+    }
+    if (!entry.burst || typeof entry.burst !== "object") {
+      entry.burst = emptyBurstState();
+    } else {
+      entry.burst = {
+        burst_count: Number.isInteger(entry.burst.burst_count) && entry.burst.burst_count >= 0 ? entry.burst.burst_count : 0,
+        list_burst_count:
+          Number.isInteger(entry.burst.list_burst_count) && entry.burst.list_burst_count >= 0
+            ? entry.burst.list_burst_count
+            : 0,
+        detail_burst_count:
+          Number.isInteger(entry.burst.detail_burst_count) && entry.burst.detail_burst_count >= 0
+            ? entry.burst.detail_burst_count
+            : 0,
+        list_limit:
+          Number.isInteger(entry.burst.list_limit) && entry.burst.list_limit > 0
+            ? entry.burst.list_limit
+            : null,
+        detail_limit:
+          Number.isInteger(entry.burst.detail_limit) && entry.burst.detail_limit > 0
+            ? entry.burst.detail_limit
+            : null,
+        cooldown_until: Number.isFinite(entry.burst.cooldown_until) ? entry.burst.cooldown_until : null,
+        last_task_at: Number.isFinite(entry.burst.last_task_at) ? entry.burst.last_task_at : null,
+      };
     }
     if (!entry.timestamps || typeof entry.timestamps !== "object") {
       entry.timestamps = { detail: [], list: [] };
@@ -547,6 +739,7 @@ export function createRiskGuardService({
   }
 
   function sanitizeEgress(entry) {
+    const burst = entry.burst && typeof entry.burst === "object" ? entry.burst : emptyBurstState();
     return {
       egress_id: entry.egress_id,
       health_status: entry.health_status,
@@ -554,6 +747,18 @@ export function createRiskGuardService({
       requires_ip_isolation: entry.requires_ip_isolation,
       requires_manual_ack: entry.requires_manual_ack,
       cooldown_until: entry.cooldown_until,
+      burst_cooldown_until: burst.cooldown_until ?? null,
+      burst_count: burst.burst_count ?? 0,
+      last_task_at: burst.last_task_at ?? null,
+      burst: {
+        burst_count: burst.burst_count ?? 0,
+        list_burst_count: burst.list_burst_count ?? 0,
+        detail_burst_count: burst.detail_burst_count ?? 0,
+        list_limit: burst.list_limit ?? null,
+        detail_limit: burst.detail_limit ?? null,
+        cooldown_until: burst.cooldown_until ?? null,
+        last_task_at: burst.last_task_at ?? null,
+      },
       post_cooldown_ok_streak: entry.post_cooldown_ok_streak,
       public_ip_masked: entry.public_ip_masked,
       public_ip_hash: entry.public_ip_hash,
@@ -570,15 +775,22 @@ export function createRiskGuardService({
   }
 
   function buildPermitDelay() {
-    const sample = Number(randomImpl());
-    const roll = Number.isFinite(sample) ? sample : 0;
-    if (roll < 0.7) {
-      return 6000 + Math.floor(roll / 0.7 * 8000);
+    return sampleHumanDelayMs({ pacing: pacingPolicy, randomImpl });
+  }
+
+  function resetExpiredBurst(entry, now) {
+    if (!entry.burst || typeof entry.burst !== "object") {
+      entry.burst = emptyBurstState();
+      return;
     }
-    if (roll < 0.9) {
-      return 15000 + Math.floor((roll - 0.7) / 0.2 * 13000);
+    if (typeof entry.burst.cooldown_until === "number" && entry.burst.cooldown_until <= now) {
+      entry.burst.burst_count = 0;
+      entry.burst.list_burst_count = 0;
+      entry.burst.detail_burst_count = 0;
+      entry.burst.list_limit = null;
+      entry.burst.detail_limit = null;
+      entry.burst.cooldown_until = null;
     }
-    return 45000 + Math.floor((roll - 0.9) / 0.1 * 45000);
   }
 
   async function getOverview() {
@@ -842,6 +1054,21 @@ export function createRiskGuardService({
     if (reason) {
       return { allowed: false, reason, retry_after_sec: 600 };
     }
+    if (burstPolicy.enabled && entry.burst && typeof entry.burst.cooldown_until === "number" && entry.burst.cooldown_until > now) {
+      const retryAfterSec = Math.max(1, Math.ceil((entry.burst.cooldown_until - now) / 1000));
+      return {
+        allowed: false,
+        reason: "BURST_COOLDOWN_ACTIVE",
+        retry_after_sec: retryAfterSec,
+        cooldown_until: entry.burst.cooldown_until,
+      };
+    }
+    if (quietPolicy.enforceInGuard === true) {
+      const qw = evaluateQuietWindow(now, quietPolicy);
+      if (!qw.allowed) {
+        return { allowed: false, reason: qw.reason || "QUIET_HOURS_PAUSED", retry_after_sec: 3600 };
+      }
+    }
     return {
       allowed: true,
       counts,
@@ -849,8 +1076,9 @@ export function createRiskGuardService({
     };
   }
 
-  async function checkPermit({ egressId, action = "detail", reserve = false } = {}) {
-    requireEgressId(egressId);
+  async function checkPermit({ egressId, exitId, action = "detail", reserve = false } = {}) {
+    const resolvedEgressId = egressId !== undefined ? egressId : exitId;
+    requireEgressId(resolvedEgressId);
     const normalizedAction = action === "list" ? "list" : "detail";
     const doReserve = reserve === true;
 
@@ -865,10 +1093,10 @@ export function createRiskGuardService({
       }
       recomputeGlobalState(state);
       const entry =
-        !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(state.egress_ledger, egressId)
-          ? state.egress_ledger[egressId]
+        !FORBIDDEN_EGRESS_KEYS.has(resolvedEgressId) && hasOwn(state.egress_ledger, resolvedEgressId)
+          ? state.egress_ledger[resolvedEgressId]
           : null;
-      const verdict = evaluatePermit(state, egressId, entry, normalizedAction, now);
+      const verdict = evaluatePermit(state, resolvedEgressId, entry, normalizedAction, now);
       if (!verdict.allowed) {
         return verdict;
       }
@@ -893,10 +1121,13 @@ export function createRiskGuardService({
         }
         recomputeGlobalState(next);
         const entry =
-          !FORBIDDEN_EGRESS_KEYS.has(egressId) && hasOwn(next.egress_ledger, egressId)
-            ? ensureEgress(next, egressId)
+          !FORBIDDEN_EGRESS_KEYS.has(resolvedEgressId) && hasOwn(next.egress_ledger, resolvedEgressId)
+            ? ensureEgress(next, resolvedEgressId)
             : null;
-        const verdict = evaluatePermit(next, egressId, entry, normalizedAction, now);
+        if (entry) {
+          resetExpiredBurst(entry, now);
+        }
+        const verdict = evaluatePermit(next, resolvedEgressId, entry, normalizedAction, now);
         if (!verdict.allowed) {
           result = verdict;
           return next;
@@ -942,8 +1173,9 @@ export function createRiskGuardService({
     }
   }
 
-  async function reportOutcome({ egressId, source = "unknown", action = "detail", outcome = "success", riskCode = null, leaseId = null } = {}) {
-    requireEgressId(egressId);
+  async function reportOutcome({ egressId, exitId, source = "unknown", action = "detail", outcome = "success", riskCode = null, leaseId = null } = {}) {
+    const resolvedEgressId = egressId !== undefined ? egressId : exitId;
+    requireEgressId(resolvedEgressId);
     const normalizedAction = action === "list" ? "list" : "detail";
     const normalizedOutcome = typeof outcome === "string" && outcome !== "" ? outcome : "success";
     const state = await store.updateState(
@@ -952,7 +1184,7 @@ export function createRiskGuardService({
         const next = normalizeState(raw);
         ensureSalt(next);
         const now = nowMs();
-        const entry = ensureEgress(next, egressId);
+        const entry = ensureEgress(next, resolvedEgressId);
         trimEgressWindows(entry, now);
 
         const hasHardRiskCode = RISK_CODE_RE.test(String(riskCode || ""));
@@ -974,7 +1206,7 @@ export function createRiskGuardService({
           entry.updated_at = new Date(now).toISOString();
           pushRecentEvent(next, now, {
             type: "OUTCOME",
-            egress_id: egressId,
+            egress_id: resolvedEgressId,
             source: String(source || "unknown").slice(0, 64),
             action: normalizedAction,
             outcome: "cancel",
@@ -1005,6 +1237,51 @@ export function createRiskGuardService({
         }
         trimEgressWindows(entry, now);
 
+        // 按 exit_id 独立统计连发次数与持久化批次休眠（仅作用于主动采集派发/回执，不计入被动旁路）
+        if (burstPolicy.enabled && String(source || "") !== "ext_passive") {
+          resetExpiredBurst(entry, now);
+          const hasActiveBurstCooldown =
+            typeof entry.burst.cooldown_until === "number" && entry.burst.cooldown_until > now;
+          if (
+            !hasActiveBurstCooldown &&
+            entry.burst.last_task_at !== null &&
+            now - entry.burst.last_task_at >= burstPolicy.cooldownMinMs
+          ) {
+            entry.burst = emptyBurstState();
+          }
+          if (entry.burst.list_limit === null) {
+            entry.burst.list_limit = sampleIntRange(burstPolicy.listMin, burstPolicy.listMax, randomImpl);
+          }
+          if (entry.burst.detail_limit === null) {
+            entry.burst.detail_limit = sampleIntRange(burstPolicy.detailMin, burstPolicy.detailMax, randomImpl);
+          }
+          entry.burst.burst_count += 1;
+          if (normalizedAction === "list") {
+            entry.burst.list_burst_count += 1;
+          } else {
+            entry.burst.detail_burst_count += 1;
+          }
+          entry.burst.last_task_at = now;
+
+          const hitBurstLimit =
+            (normalizedAction === "list" && entry.burst.list_burst_count >= entry.burst.list_limit) ||
+            (normalizedAction !== "list" && entry.burst.detail_burst_count >= entry.burst.detail_limit);
+          if (hitBurstLimit) {
+            const restMs = sampleMsRange(burstPolicy.cooldownMinMs, burstPolicy.cooldownMaxMs, randomImpl);
+            const until = now + restMs;
+            if (entry.burst.cooldown_until === null || until > entry.burst.cooldown_until) {
+              entry.burst.cooldown_until = until;
+            }
+            pushRecentEvent(next, now, {
+              type: "BURST_COOLDOWN",
+              egress_id: resolvedEgressId,
+              action: normalizedAction,
+              burst_count: entry.burst.burst_count,
+              cooldown_until: entry.burst.cooldown_until,
+            });
+          }
+        }
+
         if (isRisk) {
           entry.post_cooldown_ok_streak = 0;
           entry.backoff.level = (Number(entry.backoff.level) || 0) + 1;
@@ -1029,7 +1306,7 @@ export function createRiskGuardService({
           });
           pushRecentEvent(next, now, {
             type: "RISK_HIT",
-            egress_id: egressId,
+            egress_id: resolvedEgressId,
             source: String(source || "unknown").slice(0, 64),
             action: normalizedAction,
             risk_code: riskCode ? String(riskCode).slice(0, 64) : null,
@@ -1050,6 +1327,7 @@ export function createRiskGuardService({
               entry.backoff.level = 0;
               entry.cooldown_until = null;
               entry.post_cooldown_ok_streak = 0;
+              entry.burst = emptyBurstState();
               const isolationSatisfied =
                 entry.isolation_ok &&
                 (entry.requires_ip_isolation === false || entry.isolation_ok === true);
@@ -1064,7 +1342,7 @@ export function createRiskGuardService({
         entry.updated_at = new Date(now).toISOString();
         pushRecentEvent(next, now, {
           type: "OUTCOME",
-          egress_id: egressId,
+          egress_id: resolvedEgressId,
           source: String(source || "unknown").slice(0, 64),
           action: normalizedAction,
           outcome: normalizedOutcome,
@@ -1076,7 +1354,7 @@ export function createRiskGuardService({
       },
       initialState(),
     );
-    return sanitizeEgress(state.egress_ledger[egressId]);
+    return sanitizeEgress(state.egress_ledger[resolvedEgressId]);
   }
 
   async function setKillSwitch(enabled, reason = null) {
@@ -1117,6 +1395,7 @@ export function createRiskGuardService({
         const entry = ensureEgress(next, egressId);
         closeCooldownHistory(entry, now);
         entry.backoff = { level: 0, last_risk_at: null, last_cooldown_until: null };
+        entry.burst = emptyBurstState();
         entry.requires_manual_ack = false;
         entry.cooldown_until = null;
         entry.post_cooldown_ok_streak = 0;
@@ -1278,6 +1557,35 @@ export function createRiskGuardService({
       .map((rec) => ({ from: rec.from, to: rec.to }));
   }
 
+  async function getExitPacingState(exitId) {
+    requireEgressId(exitId);
+    const raw = await store.readState(STATE_NAMESPACE, initialState());
+    const state = structuredClone(normalizeState(raw));
+    const entry =
+      !FORBIDDEN_EGRESS_KEYS.has(exitId) && hasOwn(state.egress_ledger, exitId)
+        ? state.egress_ledger[exitId]
+        : null;
+    if (!entry || typeof entry !== "object") {
+      return {
+        exit_id: exitId,
+        ...emptyBurstState(),
+        risk_cooldown_until: null,
+      };
+    }
+    const burst = entry.burst && typeof entry.burst === "object" ? entry.burst : emptyBurstState();
+    return {
+      exit_id: exitId,
+      burst_count: burst.burst_count ?? 0,
+      list_burst_count: burst.list_burst_count ?? 0,
+      detail_burst_count: burst.detail_burst_count ?? 0,
+      list_limit: burst.list_limit ?? null,
+      detail_limit: burst.detail_limit ?? null,
+      cooldown_until: burst.cooldown_until ?? null,
+      risk_cooldown_until: entry.cooldown_until ?? null,
+      last_task_at: burst.last_task_at ?? null,
+    };
+  }
+
   return {
     getOverview,
     updateHostProbe,
@@ -1289,6 +1597,7 @@ export function createRiskGuardService({
     recordPassiveSnapshots,
     extendLease,
     getCooldownWindows,
+    getExitPacingState,
     _recomputeGlobalState: (state) => recomputeGlobalState(normalizeState(state)),
   };
 }
