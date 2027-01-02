@@ -278,10 +278,11 @@
       if (!itemId) continue;
 
       // 实测坑点：args.wantNum 恒为 "0"，真实想要数在 fishTags.r3.tagList (labelId === "9")
+      // 严格区分「明确显示 0 人想要 -> 0」与「页面未返回/未解析到想要标签 -> null」，严禁缺字段静默填 0
       const wantTagText = extractWantTagFromR3(ex.fishTags?.r3?.tagList);
       const wantParsed = wantTagText
         ? parseWantText(wantTagText)
-        : { wantCnt: 0, wantRaw: null, approx_capped: false };
+        : { wantCnt: null, wantRaw: null, approx_capped: false };
 
       items.push({
         ts,
@@ -432,15 +433,10 @@
       const status = statusCode === 0 ? 'on_sale' : statusCode === 1 ? 'sold' : 'delisted';
 
       const wantTagText = extractWantTagFromR3(c.itemLabelDataVO?.labelData?.r3?.tagList);
-      // 实测细节：已售商品 (itemStatus === 1) 的 labelData 为空 {}，此时 wantCnt 应为 null 避免把历史想要数覆盖成 0
-      let wantParsed;
-      if (wantTagText) {
-        wantParsed = parseWantText(wantTagText);
-      } else if (status === 'on_sale') {
-        wantParsed = { wantCnt: 0, wantRaw: null, approx_capped: false };
-      } else {
-        wantParsed = { wantCnt: null, wantRaw: null, approx_capped: false };
-      }
+      // 明确区分「页面明确显示 0 人想要 -> 0」与「页面未返回/未解析到想要标签 -> null」，严禁缺字段静默填 0
+      const wantParsed = wantTagText
+        ? parseWantText(wantTagText)
+        : { wantCnt: null, wantRaw: null, approx_capped: false };
 
       const sellerId = reqSellerId || extractSellerIdFromPicUrl(c.picInfo?.picUrl || c.detailParams?.picUrl);
 

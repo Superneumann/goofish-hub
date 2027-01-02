@@ -142,6 +142,7 @@ export function createHubServer({
   trendsService = null,
   taskQueue = null,
   snapshotStore = null,
+  sellerPool = null,
 } = {}) {
   const settings = config && typeof config === "object" ? config : {};
   requireDependency("store", store, ["appendEvent", "listEvents", "readHandoffs", "writeHandoffs"]);
@@ -221,6 +222,22 @@ export function createHubServer({
       "getItemSeries",
       "getSellerItems",
       "pruneBefore",
+    ]);
+  }
+  const activeSellerPool =
+    sellerPool !== null
+      ? sellerPool
+      : trendsService && typeof trendsService === "object" && trendsService.sellerPool
+        ? trendsService.sellerPool
+        : null;
+  if (activeSellerPool !== null) {
+    requireDependency("sellerPool", activeSellerPool, [
+      "addStarSeller",
+      "listStarSellers",
+      "getRisingCandidates",
+      "dismissCandidate",
+      "isRadarEnabled",
+      "setRadarEnabled",
     ]);
   }
   const batchIdCache = createBatchIdCache({
@@ -710,20 +727,6 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, draft });
   }
 
-  function requireIngestAuth(req) {
-    const configured = config?.guard?.ingestToken;
-    if (typeof configured !== "string" || configured.trim() === "") {
-      throw httpError(503, "ingest_token_not_configured");
-    }
-    const provided = req.headers["x-hub-ingest-token"];
-    const providedValue = typeof provided === "string" ? provided : "";
-    const expected = Buffer.from(configured, "utf8");
-    const actual = Buffer.from(providedValue, "utf8");
-    if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
-      throw httpError(401, "invalid_ingest_token");
-    }
-  }
-
   function pickField(source, snake, camel) {
     if (!source || typeof source !== "object") {
       return undefined;
@@ -816,58 +819,6 @@ export function createHubServer({
     sendJson(res, 200, { ok: true, egress });
   }
 
-  async function handleIngestPassive(req, res) {
-    const service = requireService("risk_guard", riskGuard);
-    requireIngestAuth(req);
-    const payload = await readJsonBody(req);
-    const source = payload && typeof payload === "object" ? payload : {};
-    const egressId = pickField(source, "egress_id", "egressId") || "egress-ext-passive";
-    const riskSignal = source.risk_signal;
-    const hasRiskCode =
-      riskSignal &&
-      typeof riskSignal === "object" &&
-      !Array.isArray(riskSignal) &&
-      typeof riskSignal.code === "string" &&
-      riskSignal.code.trim() !== "";
-    const items = Array.isArray(source.items) ? source.items : [];
-    const maxBatch = Number(config?.guard?.maxIngestBatch) || 200;
-    if (items.length > maxBatch) {
-      throw httpError(400, `items exceed maxBatch (${maxBatch})`);
-    }
-    const validItems = items.filter((item) => {
-      if (!item || typeof item !== "object" || Array.isArray(item)) {
-        return false;
-      }
-      if (typeof item.item_id !== "string") {
-        return false;
-      }
-      const trimmed = item.item_id.trim();
-      return trimmed !== "" && trimmed.length <= 64;
-    });
-    if (!hasRiskCode && validItems.length === 0) {
-      return sendJson(res, 200, { ok: true, ingested: 0 });
-    }
-    if (hasRiskCode) {
-      await service.reportOutcome({
-        egressId,
-        source: "ext_passive",
-        action: riskSignal.action === "detail" ? "detail" : "list",
-        outcome: "risk_hit",
-        riskCode: riskSignal.code,
-      });
-    }
-    let ingested = 0;
-    if (validItems.length > 0) {
-      const result = await service.recordPassiveSnapshots({
-        items: validItems,
-        source: "ext_passive",
-        egressId,
-      });
-      ingested = result?.ingested ?? 0;
-    }
-    sendJson(res, 200, { ok: true, ingested });
-  }
-
   async function handleWorkerHello(req, res) {
     const payload = await readJsonBody(req);
     const source = payload && typeof payload === "object" ? payload : {};
@@ -885,6 +836,7 @@ export function createHubServer({
       worker_id: workerId,
       guard: guardService,
       snapshotStore: activeSnapshotStore,
+      sellerPool: activeSellerPool,
       isItemStopped: (id) => (trendsService ? trendsService.isItemStopped(id) : false),
     });
     if (task === null || task === undefined) {
@@ -908,8 +860,11 @@ export function createHubServer({
       error: source.error ?? null,
       risk: source.risk ?? null,
       items: Array.isArray(source.items) ? source.items : [],
+      sweep_complete: typeof source.sweep_complete === "boolean" ? source.sweep_complete : null,
+      empty_page: Boolean(source.empty_page),
       guard: guardService,
       trends: trendsService,
+      sellerPool: activeSellerPool,
     });
     if (result?.error === "LEASE_MISMATCH_OR_EXPIRED") {
       return sendJson(res, 409, result);
@@ -959,13 +914,16 @@ export function createHubServer({
     return sendJson(res, 200, result);
   }
 
-  async function handleIngestPassiveV31(req, res) {
+  async function handleIngestPassive(req, res) {
     const service = requireService("risk_guard", riskGuard);
     requirePassiveToken(req);
     const payload = await readJsonBody(req);
     const source = payload && typeof payload === "object" ? payload : {};
-    const headerEgress = headerToken(req, "x-egress-id");
-    const egressId = headerEgress || "egress-ext-passive";
+    const headerEgress = headerToken(req, "x-egress-id").trim();
+    const rawBodyEgress = pickField(source, "egress_id", "egressId");
+    const bodyEgress = typeof rawBodyEgress === "string" ? rawBodyEgress.trim() : "";
+    // 优先锁定请求头出口，忽略 body 伪造覆盖；仅当请求头未传时才回退 body 或默认被动出口
+    const egressId = headerEgress || bodyEgress || "egress-ext-passive";
     const riskSignal = source.risk_signal;
     const hasRiskCode =
       riskSignal &&
@@ -1000,17 +958,10 @@ export function createHubServer({
         riskCode: riskSignal.code,
       });
     }
+    // 配额解耦铁律：被动逛店正常快照绝不调用 riskGuard.reportOutcome(success)，避免污染主动采集出口配额与节拍账本
     let ingested = 0;
     if (validItems.length > 0) {
       const action = source.action === "detail" ? "detail" : "list";
-      if (!hasRiskCode) {
-        await service.reportOutcome({
-          egressId,
-          source: "ext_passive",
-          action,
-          outcome: "success",
-        });
-      }
       if (trendsService === null) {
         const result = await service.recordPassiveSnapshots({
           items: validItems,
@@ -1028,6 +979,15 @@ export function createHubServer({
           cooldownWindows,
         });
         ingested = result?.ingested ?? (result?.written ?? 0) + (result?.deduped ?? 0);
+      }
+      if (activeSellerPool && typeof activeSellerPool.observeSnapshots === "function") {
+        activeSellerPool.observeSnapshots(
+          validItems.map((it) => ({
+            ...it,
+            source_origin: "self_passive",
+            source_kind: "passive_browse",
+          })),
+        );
       }
     }
     sendJson(res, 200, { ok: true, ingested });
@@ -1057,6 +1017,10 @@ export function createHubServer({
     // 配额解耦铁律：本路由与 source_origin 绝不调用或扣减 risk-guard.mjs 出口额度与 burst_count
     const dedupeWindowMs = (Number(config?.guard?.dedupeWindowMinutes) || 30) * 60 * 1000;
     const storeResult = storeService.appendBatch(validation.validItems, { dedupeWindowMs });
+
+    if (activeSellerPool && typeof activeSellerPool.observeSnapshots === "function" && validation.validItems.length > 0) {
+      activeSellerPool.observeSnapshots(validation.validItems, { nowMs });
+    }
 
     if (
       trendsService !== null &&
@@ -1157,15 +1121,109 @@ export function createHubServer({
     const minPrice = parseOptionalNumberParam(url, "minPrice");
     const maxPrice = parseOptionalNumberParam(url, "maxPrice");
     const minScore = parseOptionalNumberParam(url, "minScore");
+    const view = url.searchParams.get("view") || null;
+    const category = url.searchParams.get("category") || null;
     const items = service.getRanking({
       tab: url.searchParams.get("tab") || "rising",
+      view,
+      category,
       minPrice,
       maxPrice,
       minScore,
       limit: parseLimit(url),
       q: url.searchParams.get("q") ?? "",
     });
-    sendJson(res, 200, { ok: true, items });
+    const store_breakouts =
+      typeof service.computeStoreMedianBreakouts === "function"
+        ? service.computeStoreMedianBreakouts({ category })
+        : [];
+    const resonance_clusters =
+      typeof service.computeResonanceClusters === "function"
+        ? service.computeResonanceClusters({ category })
+        : [];
+    sendJson(res, 200, { ok: true, items, store_breakouts, resonance_clusters });
+  }
+
+  async function handleListStarSellers(req, res, url) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const category = url.searchParams.get("category") || null;
+    const enabledOnly = url.searchParams.get("enabled") === "true";
+    const sellers = pool.listStarSellers({ enabledOnly, category });
+    sendJson(res, 200, { ok: true, sellers });
+  }
+
+  async function handleAddStarSeller(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const seller = pool.addStarSeller({
+      seller_id: pickField(source, "seller_id", "sellerId"),
+      category: source.category,
+      enabled: source.enabled === undefined ? true : Boolean(source.enabled),
+      note: typeof source.note === "string" ? source.note : "",
+    });
+    sendJson(res, 200, { ok: true, seller });
+  }
+
+  async function handleListSellerCandidates(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const storeService = requireService("snapshot_store", activeSnapshotStore);
+    const candidates = pool.getRisingCandidates({ snapshotStore: storeService });
+    sendJson(res, 200, { ok: true, candidates });
+  }
+
+  async function handleDismissSellerCandidate(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const dismissed = pool.dismissCandidate({
+      seller_id: pickField(source, "seller_id", "sellerId"),
+      reason: typeof source.reason === "string" ? source.reason : "",
+    });
+    sendJson(res, 200, { ok: true, dismissed });
+  }
+
+  async function handleListWatchKeywords(req, res, url) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const category = url.searchParams.get("category") || null;
+    const enabledOnly = url.searchParams.get("enabled") === "true";
+    const keywords = pool.listWatchKeywords({ enabledOnly, category });
+    sendJson(res, 200, { ok: true, radar_enabled: pool.isRadarEnabled(), keywords });
+  }
+
+  async function handleUpsertWatchKeyword(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const keyword = pool.upsertWatchKeyword({
+      keyword: source.keyword,
+      category: source.category,
+      enabled: source.enabled === undefined ? true : Boolean(source.enabled),
+      max_pages: pickField(source, "max_pages", "maxPages"),
+    });
+    sendJson(res, 200, { ok: true, keyword });
+  }
+
+  async function handleGetRadarConfig(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    sendJson(res, 200, { ok: true, radar_enabled: pool.isRadarEnabled() });
+  }
+
+  async function handleSetRadarConfig(req, res) {
+    requireHubToken(req);
+    const pool = requireService("seller_pool", activeSellerPool);
+    const payload = await readJsonBody(req);
+    const source = payload && typeof payload === "object" ? payload : {};
+    const enabled = pickField(source, "radar_enabled", "radarEnabled");
+    const result = pool.setRadarEnabled(enabled);
+    sendJson(res, 200, { ok: true, ...result });
   }
 
   async function handleTrendsItemDetail(req, res, rawItemId) {
@@ -1235,7 +1293,6 @@ export function createHubServer({
       const allowExtensionOrigin =
         pathname === "/api/ingest/passive" ||
         pathname === "/api/ingest/batch" ||
-        pathname === "/api/v1/ingest/passive" ||
         pathname.startsWith("/api/worker/");
       verifyLoopbackOrigin(req, { allowExtensionOrigin });
     }
@@ -1411,7 +1468,7 @@ export function createHubServer({
       if (method !== "POST") {
         return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
       }
-      return handleIngestPassiveV31(req, res);
+      return handleIngestPassive(req, res);
     }
 
     if (pathname === "/api/ingest/batch") {
@@ -1485,6 +1542,57 @@ export function createHubServer({
       return handleTrendsRebuild(req, res);
     }
 
+    if (pathname === "/api/v1/sellers/star") {
+      if (method === "GET") {
+        return handleListStarSellers(req, res, url);
+      }
+      if (method === "POST") {
+        return handleAddStarSeller(req, res);
+      }
+      return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    }
+
+    if (pathname === "/api/v1/sellers/promote") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleAddStarSeller(req, res);
+    }
+
+    if (pathname === "/api/v1/sellers/candidates") {
+      if (method !== "GET") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleListSellerCandidates(req, res);
+    }
+
+    if (pathname === "/api/v1/sellers/candidates/dismiss") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+      }
+      return handleDismissSellerCandidate(req, res);
+    }
+
+    if (pathname === "/api/v1/radar/keywords") {
+      if (method === "GET") {
+        return handleListWatchKeywords(req, res, url);
+      }
+      if (method === "POST") {
+        return handleUpsertWatchKeyword(req, res);
+      }
+      return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    }
+
+    if (pathname === "/api/v1/radar/config") {
+      if (method === "GET") {
+        return handleGetRadarConfig(req, res);
+      }
+      if (method === "POST") {
+        return handleSetRadarConfig(req, res);
+      }
+      return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
+    }
+
     if (pathname === "/api/v1/guard/overview") {
       if (method !== "GET") {
         return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
@@ -1540,13 +1648,6 @@ export function createHubServer({
         throw httpError(400, "egress id is not valid URI encoding");
       }
       return handleGuardAckReset(req, res, egressId);
-    }
-
-    if (pathname === "/api/v1/ingest/passive") {
-      if (method !== "POST") {
-        return sendJson(res, 405, { ok: false, error: "method_not_allowed" });
-      }
-      return handleIngestPassive(req, res);
     }
 
     if (!pathname.startsWith("/api/") && (method === "GET" || method === "HEAD")) {
@@ -1633,17 +1734,46 @@ export function createHubServer({
     return startPromise;
   }
 
+  function flushTrendsSafely() {
+    if (trendsService && typeof trendsService.flushIndexSync === "function") {
+      try {
+        trendsService.flushIndexSync();
+      } catch {
+        // 停服收尾兜底刷新趋势索引
+      }
+    }
+  }
+
+  function closeSnapshotStoreSafely() {
+    if (activeSnapshotStore && typeof activeSnapshotStore.close === "function") {
+      try {
+        activeSnapshotStore.close();
+      } catch {
+        // 停服收尾兜底释放文件句柄，避免 Windows 下残留锁
+      }
+    }
+  }
+
+  function cleanupOnCloseSafely() {
+    flushTrendsSafely();
+    closeSnapshotStoreSafely();
+  }
+
+  server.on("close", cleanupOnCloseSafely);
+
   function stop() {
     return new Promise((resolve, reject) => {
       if (!server.listening) {
         startedAt = null;
         activePort = null;
+        cleanupOnCloseSafely();
         resolve();
         return;
       }
       server.close((error) => {
         startedAt = null;
         activePort = null;
+        cleanupOnCloseSafely();
         if (error) {
           reject(error);
           return;

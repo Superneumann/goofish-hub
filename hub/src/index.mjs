@@ -18,6 +18,7 @@ import { createRiskGuardService } from "./services/risk-guard.mjs";
 import { createTrendsService } from "./services/trends.mjs";
 import { createTaskQueue } from "./services/task-queue.mjs";
 import { createSnapshotStore } from "./snapshot-store.mjs";
+import { createSellerPoolService } from "./seller-pool.mjs";
 import { createHubServer } from "./server.mjs";
 import { createOpsLogger } from "./ops-logger.mjs";
 
@@ -41,22 +42,36 @@ export function buildHub(env) {
   const monitorAdapter = createMonitorAdapter({ store, opsLogger });
   const dedupeWindowMs = (Number(config.guard?.dedupeWindowMinutes) || 30) * 60 * 1000;
   const snapshotStore = createSnapshotStore({
+    backend: config.storage?.backend ?? "file",
     dataDir: path.join(config.dataDir, "trends"),
+    dbPath: config.storage?.sqlitePath,
     dedupeWindowMs,
+  });
+  const sellerPool = createSellerPoolService({
+    dataDir: config.dataDir,
+    config: config.selection,
   });
   const trendsService = createTrendsService({
     dataDir: path.join(config.dataDir, "trends"),
+    config: {
+      storeMedian: config.trends?.storeMedian,
+      resonance: config.trends?.resonance,
+    },
     indexFlushDebounceMs: config.trends?.indexFlushDebounceMs ?? 0,
     opsLogger,
     snapshotStore,
+    sellerPool,
   });
   const taskQueue = createTaskQueue({
     dataDir: config.dataDir,
     snapshotStore,
+    sellerPool,
     dedupeWindowMs,
     pacing: config.guard?.pacing,
     quietWindow: config.guard?.quietWindow,
     pollTierConfig: config.guard?.polling,
+    dispatchQuota: config.selection?.dispatchQuota,
+    sellerListMaxPages: config.selection?.sellerListMaxPages,
   });
   const riskGuard = createRiskGuardService({
     store,
@@ -129,8 +144,9 @@ export function buildHub(env) {
     trendsService,
     taskQueue,
     snapshotStore,
+    sellerPool,
   });
-  return { hub, config, listingAdapter, riskGuard, trendsService, taskQueue, snapshotStore, opsLogger };
+  return { hub, config, listingAdapter, riskGuard, trendsService, taskQueue, snapshotStore, sellerPool, opsLogger };
 }
 
 async function main() {
@@ -138,7 +154,7 @@ async function main() {
   if (dotenvResult.loaded) {
     log("dotenv_loaded", { appliedCount: dotenvResult.keys.length });
   }
-  const { hub, config, listingAdapter, trendsService, opsLogger } = buildHub(process.env);
+  const { hub, config, listingAdapter, trendsService, snapshotStore, opsLogger } = buildHub(process.env);
   let shuttingDown = false;
 
   async function shutdown(signal) {
@@ -159,12 +175,20 @@ async function main() {
         trendsService.flushIndexSync();
       }
       await hub.stop();
+      if (snapshotStore && typeof snapshotStore.close === "function") {
+        snapshotStore.close();
+      }
       if (opsLogger && typeof opsLogger.flush === "function") {
         await opsLogger.flush();
       }
       log("shutdown_completed", { signal });
       process.exit(0);
     } catch (error) {
+      try {
+        if (snapshotStore && typeof snapshotStore.close === "function") {
+          snapshotStore.close();
+        }
+      } catch {}
       log("shutdown_failed", { signal, message: String(error?.message ?? error) });
       process.exit(1);
     }
@@ -179,11 +203,16 @@ async function main() {
 
   try {
     const bound = await hub.start();
-    log("listening", { host: bound.host, port: bound.port });
+    log("listening", { host: bound.host, port: bound.port, storageBackend: config.storage?.backend ?? "file" });
     if (config.listing.goofishBin) {
       void listingAdapter.probeCli().catch(() => {});
     }
   } catch (error) {
+    try {
+      if (snapshotStore && typeof snapshotStore.close === "function") {
+        snapshotStore.close();
+      }
+    } catch {}
     log("listen_failed", { message: String(error?.message ?? error) });
     process.exit(1);
   }

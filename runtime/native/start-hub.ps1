@@ -24,5 +24,7 @@ if (Test-Path $envFile) {
   }
 }
 
+# 注意：启用 XY_STORAGE_BACKEND=sqlite 时，Node 22.x / 部分 24.x 导入内置 node:sqlite 默认会向 stderr 输出 ExperimentalWarning，
+# 守护或巡检脚本切勿仅因该 stderr 告警误判进程异常。
 Write-Output 'Starting xianyu-hub on http://127.0.0.1:18780 (seller runtime stays isolated)...'
 node hub/src/index.mjs

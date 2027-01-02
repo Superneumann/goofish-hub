@@ -1,6 +1,6 @@
 # extension-passive
 
-极薄、零构建的 Chrome MV3 被动采集扩展，只读旁路观察监控小号页面里的 MTOP 响应，将脱敏商品快照与风控信号转发给本地 Hub（`http://127.0.0.1:18780/api/v1/ingest/passive`）。不读取 `document.cookie` / `localStorage` / 请求头，不申请 `cookies`、`webRequest` 或 `<all_urls>`。
+极薄、零构建的 Chrome MV3 被动采集扩展，只读旁路观察监控小号页面里的 MTOP 响应，将脱敏商品快照与风控信号转发给本地 Hub（`http://127.0.0.1:18780/api/ingest/batch` 与 `http://127.0.0.1:18780/api/ingest/passive`）。不读取 `document.cookie` / `localStorage` / 请求头，不申请 `cookies`、`webRequest` 或 `<all_urls>`。
 
 ## 加载方法
 

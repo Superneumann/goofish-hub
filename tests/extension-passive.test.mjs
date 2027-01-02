@@ -179,7 +179,7 @@ test("main-hook extracts whitelisted items from JSONP fetch and posts to window 
       price: 12.5,
       wantCnt: 7,
       browseCnt: 88,
-      status: "on_sale",
+      status: "unknown",
     },
   ]);
   assert.equal(message.risk_signal, undefined);
@@ -548,7 +548,7 @@ test("sw.js coalesces rapid messages into a single throttled request", async () 
   await settle();
 
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, "http://127.0.0.1:18780/api/v1/ingest/passive");
+  assert.equal(requests[0].url, "http://127.0.0.1:18780/api/ingest/passive");
   assert.equal(requests[0].init.method, "POST");
   assert.equal(requests[0].init.headers["x-hub-ingest-token"], "tok-1");
   const body = JSON.parse(requests[0].init.body);
@@ -976,5 +976,50 @@ test("sw.js 飞行期间入队的 500ms 定时器被 429 暂停定时器替换�
   activeTimers[0].fn();
   await settle();
   assert.equal(calls, 2);
+});
+
+test("P2-6 回归：main-hook 与 isolated-bridge 缺状态字段默认传 unknown，显式 itemStatus 准确映射", async () => {
+  const { win, emitted } = loadMainHook({
+    fetchImpl: () =>
+      Promise.resolve({
+        clone() {
+          return {
+            text: () =>
+              Promise.resolve(
+                jsonpWrap({
+                  data: {
+                    items: [
+                      { itemId: "st-none", title: "无状态字段", price: 10 },
+                      { itemId: "st-sold", title: "已售商品", price: 20, itemStatus: 1 },
+                      { itemId: "st-off", title: "下架商品", price: 30, itemStatusStr: "已下架" },
+                      { itemId: "st-on", title: "在售商品", price: 40, itemStatus: 0 },
+                    ],
+                  },
+                }),
+              ),
+          };
+        },
+      }),
+  });
+  await win.fetch(MTOP_URL);
+  await settle();
+  assert.equal(emitted.length, 1);
+  const byId = Object.fromEntries(plain(emitted[0].message.items).map((x) => [x.item_id, x.status]));
+  assert.equal(byId["st-none"], "unknown");
+  assert.equal(byId["st-sold"], "sold");
+  assert.equal(byId["st-off"], "off");
+  assert.equal(byId["st-on"], "onsale");
+
+  const bridge = loadBridge();
+  bridge.listeners[0](
+    rawEvent(bridge.win, {
+      data: {
+        channel: CHANNEL,
+        items: [{ item_id: "br-none", title: "无状态", price: 15 }],
+      },
+    }),
+  );
+  assert.equal(bridge.sent.length, 1);
+  assert.equal(bridge.sent[0].items[0].status, "unknown");
 });
 

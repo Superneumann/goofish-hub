@@ -47,6 +47,13 @@ export const DEFAULT_POLL_TIER_CONFIG = {
   zombieArchiveHours: 7 * 24,
 };
 
+// 主动列表采集配额比例（初始经验值，待实测校准）
+export const DEFAULT_DISPATCH_QUOTA_CONFIG = {
+  starSellerRatio: 0.8, // 初始经验值，待实测校准
+  searchRadarRatio: 0.2, // 初始经验值，待实测校准
+  detailFunnelRatio: 0.05, // 初始经验值，待实测校准
+};
+
 function isFiniteNum(v) {
   return typeof v === 'number' && Number.isFinite(v);
 }
@@ -282,10 +289,13 @@ export class TaskQueue {
     finishedRetentionHours = 72,
     maxFinishedTasks = 500,
     snapshotStore = null,
+    sellerPool = null,
     dedupeWindowMs = DEFAULT_DEDUPE_WINDOW_MS,
     pacing = DEFAULT_PACING_CONFIG,
     quietWindow = { ...DEFAULT_QUIET_WINDOW_CONFIG, enabled: false },
     pollTierConfig = DEFAULT_POLL_TIER_CONFIG,
+    dispatchQuota = DEFAULT_DISPATCH_QUOTA_CONFIG,
+    sellerListMaxPages = 3,
     randomImpl = Math.random,
   } = {}) {
     this.dataDir = dataDir;
@@ -297,6 +307,7 @@ export class TaskQueue {
     this.finishedRetentionHours = finishedRetentionHours;
     this.maxFinishedTasks = maxFinishedTasks;
     this.snapshotStore = snapshotStore;
+    this.sellerPool = sellerPool;
     this.dedupeWindowMs =
       Number.isFinite(dedupeWindowMs) && dedupeWindowMs >= 0
         ? dedupeWindowMs
@@ -304,6 +315,14 @@ export class TaskQueue {
     this.pacing = pacing || DEFAULT_PACING_CONFIG;
     this.quietWindow = quietWindow || { ...DEFAULT_QUIET_WINDOW_CONFIG, enabled: false };
     this.pollTierConfig = pollTierConfig || DEFAULT_POLL_TIER_CONFIG;
+    this.dispatchQuota = {
+      ...DEFAULT_DISPATCH_QUOTA_CONFIG,
+      ...(dispatchQuota && typeof dispatchQuota === 'object' ? dispatchQuota : {}),
+    };
+    this.sellerListMaxPages =
+      Number.isInteger(sellerListMaxPages) && sellerListMaxPages >= 1 && sellerListMaxPages <= 10
+        ? sellerListMaxPages
+        : 3;
     this.randomImpl = typeof randomImpl === 'function' ? randomImpl : Math.random;
 
     fs.mkdirSync(this.dataDir, { recursive: true });
@@ -311,9 +330,171 @@ export class TaskQueue {
     this.tasksPath = path.join(this.dataDir, 'tasks.json');
 
     this.workers = this._loadJson(this.workersPath, {});
-    this.taskStore = this._loadJson(this.tasksPath, { nextId: 1, tasks: [] });
+    this.taskStore = this._loadJson(this.tasksPath, {
+      nextId: 1,
+      tasks: [],
+      dispatch_stats: { seller_list: 0, search_radar: 0, item_detail: 0 },
+    });
+    if (!this.taskStore.dispatch_stats || typeof this.taskStore.dispatch_stats !== 'object') {
+      this.taskStore.dispatch_stats = { seller_list: 0, search_radar: 0, item_detail: 0 };
+    }
 
     this._lock = Promise.resolve();
+  }
+
+  setSellerPool(sellerPool) {
+    this.sellerPool = sellerPool;
+  }
+
+  _normalizedListRatios() {
+    const rawStar = Number(this.dispatchQuota?.starSellerRatio);
+    const rawRadar = Number(this.dispatchQuota?.searchRadarRatio);
+    const star = Number.isFinite(rawStar) && rawStar >= 0 ? rawStar : DEFAULT_DISPATCH_QUOTA_CONFIG.starSellerRatio;
+    const radar = Number.isFinite(rawRadar) && rawRadar >= 0 ? rawRadar : DEFAULT_DISPATCH_QUOTA_CONFIG.searchRadarRatio;
+    const sum = star + radar;
+    if (sum <= 0) return { starRatio: 0.8, radarRatio: 0.2 };
+    return { starRatio: star / sum, radarRatio: radar / sum };
+  }
+
+  _isSellerPendingBaseline(sellerId, pool) {
+    const activePool = pool || this.sellerPool;
+    if (!activePool || typeof activePool.getStarSeller !== 'function') return false;
+    const seller = activePool.getStarSeller(sellerId);
+    return Boolean(seller && seller.enabled && seller.baseline_seeded_at === null);
+  }
+
+  _sortLeaseCandidates(candidates, activePool) {
+    if (!activePool) {
+      return candidates.slice().sort((a, b) => a.due_at_ms - b.due_at_ms || a.id - b.id);
+    }
+
+    const radarEnabled = typeof activePool.isRadarEnabled === 'function'
+      ? activePool.isRadarEnabled()
+      : true;
+    const filtered = radarEnabled
+      ? candidates
+      : candidates.filter((t) => t.kind !== 'search_radar');
+
+    const stats = this.taskStore.dispatch_stats || { seller_list: 0, search_radar: 0, item_detail: 0 };
+    const starDone = Number(stats.seller_list) || 0;
+    const radarDone = Number(stats.search_radar) || 0;
+    const totalList = starDone + radarDone;
+    const { starRatio, radarRatio } = this._normalizedListRatios();
+
+    // 按外置配额比例计算当前 deficit（亏空大的轨道优先调度）
+    const starDeficit = (totalList + 1) * starRatio - starDone;
+    const radarDeficit = (totalList + 1) * radarRatio - radarDone;
+    const preferRadarOverRegularStar = radarEnabled && radarRatio > 0 && radarDeficit > starDeficit;
+
+    const scoreCandidate = (t) => {
+      if (t.kind === 'seller_list' && this._isSellerPendingBaseline(t.ref, activePool)) {
+        return 0; // 待建档明星店最高优先级，确保尽快完成首轮存量基线
+      }
+      if (t.kind === 'search_radar') {
+        return preferRadarOverRegularStar ? 1 : 2;
+      }
+      if (t.kind === 'seller_list') {
+        return preferRadarOverRegularStar ? 2 : 1;
+      }
+      return 1;
+    };
+
+    return filtered.slice().sort((a, b) => {
+      const pa = scoreCandidate(a);
+      const pb = scoreCandidate(b);
+      if (pa !== pb) return pa - pb;
+      return a.due_at_ms - b.due_at_ms || a.id - b.id;
+    });
+  }
+
+  /**
+   * 按外置 80/20 配额比例从双层池生成主动列表任务：
+   * - 优先为 baseline_seeded_at === null 的待建档明星店入队 seller_list
+   * - 受 radar_enabled 总开关控制；关闭时不生成 search_radar，全部额度分配给 star_sellers
+   */
+  async schedulePoolTasks({
+    sellerPool = null,
+    batchBudget = 10,
+    nowMs = Date.now(),
+    sellerUrlBuilder = (sellerId) => `https://www.goofish.com/personal?userId=${encodeURIComponent(sellerId)}`,
+    radarUrlBuilder = (keyword) => `https://www.goofish.com/search?q=${encodeURIComponent(keyword)}`,
+  } = {}) {
+    const pool = sellerPool || this.sellerPool;
+    if (!pool) return { scheduled: [], star_count: 0, radar_count: 0 };
+
+    const budget = Math.max(1, Math.trunc(Number(batchBudget) || 10));
+    const radarEnabled = typeof pool.isRadarEnabled === 'function' ? pool.isRadarEnabled() : true;
+    const { starRatio, radarRatio } = this._normalizedListRatios();
+
+    const enabledStars = typeof pool.listStarSellers === 'function' ? pool.listStarSellers({ enabledOnly: true }) : [];
+    const enabledKeywords =
+      radarEnabled && typeof pool.listWatchKeywords === 'function'
+        ? pool.listWatchKeywords({ enabledOnly: true })
+        : [];
+
+    let targetRadar = radarEnabled && enabledKeywords.length > 0 ? Math.round(budget * radarRatio) : 0;
+    if (radarEnabled && enabledKeywords.length > 0 && radarRatio > 0 && targetRadar === 0 && budget >= 2) {
+      targetRadar = 1;
+    }
+    const targetStar = Math.max(0, budget - targetRadar);
+
+    const activeRefs = new Set(
+      this.taskStore.tasks
+        .filter((t) => t.state === 'pending' || t.state === 'leased')
+        .map((t) => `${t.kind}:${t.ref}`),
+    );
+
+    const scheduled = [];
+    let starCount = 0;
+    let radarCount = 0;
+
+    // 1. 优先调度待建档明星店（listStarSellers 已将 baseline_seeded_at === null 排在最前）
+    for (const seller of enabledStars) {
+      if (starCount >= targetStar) break;
+      const key = `seller_list:${seller.seller_id}`;
+      if (activeRefs.has(key)) continue;
+      const res = await this.enqueueTask({
+        kind: 'seller_list',
+        ref: seller.seller_id,
+        seller_id: seller.seller_id,
+        category: seller.category,
+        max_pages: this.sellerListMaxPages,
+        url: sellerUrlBuilder(seller.seller_id, seller),
+        dueAtMs: nowMs,
+        nowMs,
+      });
+      if (!res.skipped) {
+        scheduled.push(res.task);
+        activeRefs.add(key);
+        starCount += 1;
+      }
+    }
+
+    // 2. 扫词雷达（受 radar_enabled 控制）
+    if (radarEnabled) {
+      for (const kw of enabledKeywords) {
+        if (radarCount >= targetRadar) break;
+        const key = `search_radar:${kw.keyword}`;
+        if (activeRefs.has(key)) continue;
+        const res = await this.enqueueTask({
+          kind: 'search_radar',
+          ref: kw.keyword,
+          keyword: kw.keyword,
+          category: kw.category,
+          max_pages: kw.max_pages,
+          url: radarUrlBuilder(kw.keyword, kw),
+          dueAtMs: nowMs,
+          nowMs,
+        });
+        if (!res.skipped) {
+          scheduled.push(res.task);
+          activeRefs.add(key);
+          radarCount += 1;
+        }
+      }
+    }
+
+    return { scheduled, star_count: starCount, radar_count: radarCount, radar_enabled: radarEnabled };
   }
 
   _nextDueDelayMs(nowMs = Date.now()) {
@@ -349,8 +530,9 @@ export class TaskQueue {
    * 派活层 30 分钟分层去重判定：
    * - last_detail_at 在 30m 内：跳过重复 item_detail 与该单品列表任务
    * - 仅 last_list_at 在 30m 内：仅跳过同级列表重复派活，绝不阻断 item_detail 升级派发
+   * - 待建档明星店（baseline_seeded_at === null）首轮中途失败后的 seller_list 重试豁免 30m 列表去重，防重试被直接 skipped
    */
-  _getDispatchDedupeReason(task, store, nowMs) {
+  _getDispatchDedupeReason(task, store, nowMs, activePool = null) {
     if (!store || typeof store.getDedupeState !== 'function') return null;
     const withinWindow = (ts) =>
       typeof ts === 'number' && Number.isFinite(ts) && nowMs >= ts && nowMs - ts < this.dedupeWindowMs;
@@ -364,6 +546,9 @@ export class TaskQueue {
     }
 
     if (task.kind === 'seller_list' || task.kind === 'search_radar') {
+      if (task.kind === 'seller_list' && this._isSellerPendingBaseline(task.seller_id || task.ref, activePool)) {
+        return null;
+      }
       const itemKey = task.item_id || task.ref;
       const state = store.getDedupeState(itemKey);
       if (state && (withinWindow(state.last_detail_at) || withinWindow(state.last_list_at))) {
@@ -527,6 +712,10 @@ export class TaskQueue {
     ref,
     url,
     item_id = null,
+    seller_id = null,
+    keyword = null,
+    category = null,
+    max_pages = null,
     want = ['images', 'browse_cnt', 'want_cnt', 'title', 'price', 'desc'],
     dueAtMs = null,
     click_on_sale_tab = false,
@@ -556,6 +745,10 @@ export class TaskQueue {
         kind, // 'seller_list' | 'search_radar' | 'item_detail'
         ref: String(ref),
         item_id: item_id != null ? String(item_id) : null,
+        seller_id: seller_id != null ? String(seller_id) : kind === 'seller_list' ? String(ref) : null,
+        keyword: keyword != null ? String(keyword) : kind === 'search_radar' ? String(ref) : null,
+        category: category != null ? String(category) : null,
+        max_pages: Number.isInteger(max_pages) && max_pages > 0 ? max_pages : null,
         url: String(url),
         want,
         click_on_sale_tab: Boolean(click_on_sale_tab),
@@ -635,8 +828,8 @@ export class TaskQueue {
     return this._withLock(() => this._sweepExpiredLeases(nowMs, guard));
   }
 
-  /** GET /api/worker/task：过凌晨休眠 + 派活分层去重 + RiskGuard 门禁与配额后派活，无活或受阻返回 null (204) */
-  async leaseNextTask({ worker_id, guard, isItemStopped = null, snapshotStore = null, nowMs = Date.now() }) {
+  /** GET /api/worker/task：过凌晨休眠 + 80/20 配额排序 + 派活分层去重 + RiskGuard 门禁与配额后派活，无活或受阻返回 null (204) */
+  async leaseNextTask({ worker_id, guard, isItemStopped = null, snapshotStore = null, sellerPool = null, nowMs = Date.now() }) {
     return this._withLock(async () => {
       await this._sweepExpiredLeases(nowMs, guard);
       const w = this.workers[worker_id];
@@ -651,9 +844,9 @@ export class TaskQueue {
       if (busy) return null;
 
       const activeStore = snapshotStore || this.snapshotStore;
-      const candidates = this.taskStore.tasks
-        .filter((t) => t.state === 'pending' && t.due_at_ms <= nowMs)
-        .sort((a, b) => a.due_at_ms - b.due_at_ms);
+      const activePool = sellerPool || this.sellerPool;
+      const rawCandidates = this.taskStore.tasks.filter((t) => t.state === 'pending' && t.due_at_ms <= nowMs);
+      const candidates = this._sortLeaseCandidates(rawCandidates, activePool);
 
       for (const task of candidates) {
         if (task.kind === 'item_detail' && typeof isItemStopped === 'function' && isItemStopped(task.ref)) {
@@ -679,7 +872,7 @@ export class TaskQueue {
           }
         }
 
-        const dedupeReason = this._getDispatchDedupeReason(task, activeStore, nowMs);
+        const dedupeReason = this._getDispatchDedupeReason(task, activeStore, nowMs, activePool);
         if (dedupeReason) {
           task.state = 'skipped';
           task.err = dedupeReason;
@@ -714,11 +907,18 @@ export class TaskQueue {
         w.state = 'busy';
         w.last_seen_ms = nowMs;
 
+        if (!this.taskStore.dispatch_stats) {
+          this.taskStore.dispatch_stats = { seller_list: 0, search_radar: 0, item_detail: 0 };
+        }
+        if (task.kind === 'seller_list' || task.kind === 'search_radar' || task.kind === 'item_detail') {
+          this.taskStore.dispatch_stats[task.kind] = (Number(this.taskStore.dispatch_stats[task.kind]) || 0) + 1;
+        }
+
         this._saveTasks();
         this._saveWorkers();
 
-        // 绝不下发 wait_ms，扩展领到立刻开页；透传 ref 便于扩展核对目标报文
-        return {
+        // 绝不下发 wait_ms，扩展领到立刻开页；透传 ref / keyword / category / max_pages 便于扩展核对目标报文
+        const leasedPayload = {
           task_id: task.id,
           lease_id: permit.lease_id,
           kind: task.kind,
@@ -728,13 +928,22 @@ export class TaskQueue {
           lease_sec: this.leaseSec,
           click_on_sale_tab: task.click_on_sale_tab,
         };
+        if (task.seller_id) leasedPayload.seller_id = task.seller_id;
+        if (task.keyword) leasedPayload.keyword = task.keyword;
+        if (task.category) leasedPayload.category = task.category;
+        if (task.max_pages) {
+          leasedPayload.max_pages = task.max_pages;
+        } else if (task.kind === 'seller_list') {
+          leasedPayload.max_pages = this.sellerListMaxPages;
+        }
+        return leasedPayload;
       }
 
       return null;
     });
   }
 
-  /** POST /api/worker/result：租约归属校验 + 幂等回写 + 全路径核销 lease + 轻/重风控分流 */
+  /** POST /api/worker/result：租约归属校验 + 幂等回写 + 全路径核销 lease + 轻/重风控分流 + 建档封板联动 */
   async completeTask({
     worker_id,
     task_id,
@@ -744,11 +953,15 @@ export class TaskQueue {
     risk = null,
     items = [],
     action = null,
+    sweep_complete = null,
+    empty_page = false,
     guard,
     trends = null,
+    sellerPool = null,
     nowMs = Date.now(),
   }) {
     return this._withLock(async () => {
+      const activePool = sellerPool || this.sellerPool;
       const w = worker_id && hasOwn(this.workers, worker_id) ? this.workers[worker_id] : null;
       const task = this.taskStore.tasks.find((t) => t.id === Number(task_id));
       if (!w || !task) return { ok: false, error: 'TASK_OR_WORKER_NOT_FOUND' };
@@ -885,6 +1098,17 @@ export class TaskQueue {
           task.err = error || 'timeout';
         }
 
+        if (activePool && task.kind === 'seller_list' && typeof activePool.recordSellerSweepResult === 'function') {
+          activePool.recordSellerSweepResult({
+            seller_id: task.seller_id || task.ref,
+            completed: false,
+            riskHit: isHardRisk || isShade,
+            emptyPage: Boolean(empty_page) || error === 'empty_page',
+            error: error || riskCode || 'failed',
+            sweptAt: nowMs,
+          });
+        }
+
         if (error !== 'login_required') {
           w.state = 'idle';
         }
@@ -908,11 +1132,41 @@ export class TaskQueue {
         ingestStats = await trends.ingestSnapshots({
           egressId: w.egress_id,
           source: 'ext_worker',
-          action: effectiveAction,
+          action: task.kind === 'search_radar' ? 'search' : effectiveAction,
           items,
           cooldownWindows,
           nowMs,
         });
+      }
+      if (activePool && Array.isArray(items) && items.length > 0 && typeof activePool.observeSnapshots === 'function') {
+        activePool.observeSnapshots(
+          items.map((it) => ({
+            ...it,
+            source_origin: it?.source_origin || 'self_worker',
+            source_kind: it?.source_kind || task.kind,
+            keyword: it?.keyword || task.keyword || null,
+          })),
+          { nowMs },
+        );
+      }
+
+      // 明星店整店扫描回执结算（Fail-Closed 建档封板：仅完整成功且非空页才封板 baseline_seeded_at）
+      let baselineResult = null;
+      if (activePool && task.kind === 'seller_list' && typeof activePool.recordSellerSweepResult === 'function') {
+        const isCleanComplete =
+          !empty_page &&
+          sweep_complete !== false &&
+          (sweep_complete === true || (Array.isArray(items) && items.length > 0));
+        baselineResult = activePool.recordSellerSweepResult({
+          seller_id: task.seller_id || task.ref,
+          completed: isCleanComplete,
+          riskHit: false,
+          emptyPage: Boolean(empty_page),
+          error: isCleanComplete ? null : 'incomplete_or_empty_sweep',
+          sweptAt: nowMs,
+        });
+      } else if (activePool && task.kind === 'search_radar' && typeof activePool.markKeywordScanned === 'function') {
+        activePool.markKeywordScanned(task.keyword || task.ref, nowMs);
       }
 
       await this._reportOutcome(guard, {
@@ -934,13 +1188,17 @@ export class TaskQueue {
       task.worker_id = null;
       task.lease_id = null;
       task.lease_until_ms = 0;
-      task.result = { count: (items || []).length, updated_at: new Date(nowMs).toISOString() };
+      task.result = {
+        count: (items || []).length,
+        sweep_complete: sweep_complete !== null ? Boolean(sweep_complete) : null,
+        updated_at: new Date(nowMs).toISOString(),
+      };
       task.updated_at = new Date(nowMs).toISOString();
       this._saveTasks();
       this._saveWorkers();
 
       this._pruneFinishedTasks(nowMs);
-      return { ok: true, state: 'done', idempotent_replay: false, ingestStats };
+      return { ok: true, state: 'done', idempotent_replay: false, ingestStats, baselineResult };
     });
   }
 

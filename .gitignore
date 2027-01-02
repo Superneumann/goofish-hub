@@ -16,6 +16,9 @@ cookies/
 data/
 logs/
 backups/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 node_modules/
 .venv/
 __pycache__/
@@ -23,4 +26,5 @@ dist/
 
 # AI Working Artifacts & Local Config
 .tmp/
+.homegraph/
 .claude/settings.local.json

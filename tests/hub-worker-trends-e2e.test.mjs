@@ -308,7 +308,7 @@ test("cancel 释放预占且不扣详情日配额", async (t) => {
   assert.equal(permit.json.remaining_detail_today, 45);
 });
 
-test("被动旁路入库空包不消耗 list 配额，非空包记账并写入趋势", async (t) => {
+test("被动旁路入库空包与非空包均不消耗主动 list 配额，非空包正常写入趋势", async (t) => {
   const ctx = await startHub(t);
   const { egressId } = await setupWorker(ctx);
   await setupProbes(ctx, { egressId });
@@ -348,7 +348,8 @@ test("被动旁路入库空包不消耗 list 配额，非空包记账并写入�
   assert.equal(nonEmpty.json.ingested, 1);
 
   const afterNonEmpty = await guardOverview(ctx);
-  assert.equal(afterNonEmpty.egress_ledger[egressId].counters.window_24h.list_reads, 1);
+  assert.equal(afterNonEmpty.egress_ledger[egressId].counters.window_24h.list_reads, 0);
+  assert.equal(afterNonEmpty.egress_ledger[egressId].counters.window_24h.success, 0);
 
   const detail = await api(ctx, "/api/v1/trends/items/item-passive-1", { token: HUB_TOKEN });
   assert.equal(detail.status, 200);
@@ -681,7 +682,7 @@ test("对抗回归：原型键返回 404、dismiss 进 stopped 可恢复、已�
   assert.equal(replayNoLease.json.error, "LEASE_MISMATCH_OR_EXPIRED");
 });
 
-test("对抗回归：被动入库锁定请求头出口并忽略 body 伪造 action 与 egress_id", async (t) => {
+test("对抗回归：被动入库锁定请求头出口、忽略 body 伪造且零消耗主动配额，旧 /api/v1/ingest/passive 已下线返回 404", async (t) => {
   const ctx = await startHub(t);
   const { egressId } = await setupWorker(ctx, { egressId: "egress-a" });
   await setupProbes(ctx, { egressId });
@@ -702,26 +703,33 @@ test("对抗回归：被动入库锁定请求头出口并忽略 body 伪造 acti
   assert.equal(res.json.ingested, 1);
 
   const overview = await guardOverview(ctx);
-  assert.equal(overview.egress_ledger[egressId].counters.window_24h.list_reads, 1);
+  assert.equal(overview.egress_ledger[egressId].counters.window_24h.list_reads, 0);
   assert.equal(overview.egress_ledger[egressId].counters.window_24h.detail_reads, 0);
-  assert.equal(overview.egress_ledger[egressId].counters.window_24h.success, 1);
+  assert.equal(overview.egress_ledger[egressId].counters.window_24h.success, 0);
   assert.equal(overview.egress_ledger["egress-b"], undefined);
+
+  const legacyRemoved = await api(ctx, "/api/v1/ingest/passive", {
+    method: "POST",
+    ingestToken: INGEST_TOKEN,
+    body: { items: [] },
+  });
+  assert.equal(legacyRemoved.status, 404);
 });
 
-test("对抗回归：旧被动入库超 maxBatch 返回 400，极端 ts 回退当前时间", async (t) => {
+test("对抗回归：被动入库超 maxBatch 返回 400，极端 ts 回退当前时间", async (t) => {
   const ctx = await startHub(t);
   const { egressId } = await setupWorker(ctx);
   await setupProbes(ctx, { egressId });
 
   const tooMany = Array.from({ length: 201 }, (_, i) => ({ item_id: `old-over-${i}` }));
-  const badBatch = await api(ctx, "/api/v1/ingest/passive", {
+  const badBatch = await api(ctx, "/api/ingest/passive", {
     method: "POST",
     ingestToken: INGEST_TOKEN,
     body: { egress_id: egressId, items: tooMany },
   });
   assert.equal(badBatch.status, 400);
 
-  const extreme = await api(ctx, "/api/v1/ingest/passive", {
+  const extreme = await api(ctx, "/api/ingest/passive", {
     method: "POST",
     ingestToken: INGEST_TOKEN,
     body: {

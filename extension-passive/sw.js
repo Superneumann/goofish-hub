@@ -1,10 +1,70 @@
 "use strict";
 
-var ENDPOINT = "http://127.0.0.1:18780/api/v1/ingest/passive";
+var DEFAULT_HUB_BASE = "http://127.0.0.1:18780";
+var PASSIVE_INGEST_PATH = "/api/ingest/passive";
+var BATCH_INGEST_PATH = "/api/ingest/batch";
 var MAX_BATCH = 200;
 var THROTTLE_MS = 500;
 var PAUSE_AUTH_MS = 300000;
 var PAUSE_RATE_MS = 60000;
+
+function resolveHubBase(raw) {
+  var candidate = typeof raw === "string" ? raw.trim().replace(/\/+$/, "") : "";
+  if (candidate === "") {
+    return DEFAULT_HUB_BASE;
+  }
+  try {
+    var parsed = new URL(candidate);
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    ) {
+      return parsed.origin;
+    }
+  } catch (error) {
+    // fallback to loopback default
+  }
+  return DEFAULT_HUB_BASE;
+}
+
+function normalizeContractStatus(raw) {
+  if (typeof raw !== "string") return "unknown";
+  var s = raw.trim().toLowerCase();
+  if (s === "onsale" || s === "on_sale" || s === "在线" || s === "在售") return "onsale";
+  if (s === "sold" || s === "已售" || s === "已卖出") return "sold";
+  if (s === "off" || s === "delisted" || s === "offline" || s === "deleted" || s === "已下架") return "off";
+  return "unknown";
+}
+
+function toBatchItem(raw, nowMs) {
+  if (!raw || typeof raw !== "object") return null;
+  var itemId = typeof raw.item_id === "string" ? raw.item_id.trim() : "";
+  var sellerId = typeof raw.seller_id === "string" ? raw.seller_id.trim() : "";
+  if (itemId === "" || sellerId === "") return null;
+  var want = typeof raw.want_cnt === "number" && isFinite(raw.want_cnt)
+    ? Math.trunc(raw.want_cnt)
+    : typeof raw.wantCnt === "number" && isFinite(raw.wantCnt)
+      ? Math.trunc(raw.wantCnt)
+      : null;
+  var browse = typeof raw.browse_cnt === "number" && isFinite(raw.browse_cnt)
+    ? Math.trunc(raw.browse_cnt)
+    : typeof raw.browseCnt === "number" && isFinite(raw.browseCnt)
+      ? Math.trunc(raw.browseCnt)
+      : null;
+  var price = typeof raw.price === "number" && isFinite(raw.price) && raw.price >= 0 ? raw.price : null;
+  return {
+    item_id: itemId,
+    captured_at: Math.trunc(nowMs),
+    price: price,
+    want_cnt: want,
+    browse_cnt: browse,
+    approx_capped: Boolean(raw.approx_capped),
+    source_kind: "passive_browse",
+    seller_id: sellerId,
+    title: typeof raw.title === "string" ? raw.title.slice(0, 200) : "",
+    status: normalizeContractStatus(raw.status)
+  };
+}
 
 var queueItems = [];
 var queueRisk = null;
@@ -89,24 +149,48 @@ async function flushOnce() {
   }
   flushing = true;
   try {
-    var stored = await storageGet(["ingestToken", "clientId", "egressId"]);
+    var stored = await storageGet(["ingestToken", "clientId", "egressId", "hubBase", "ingestMode"]);
     var token = typeof stored.ingestToken === "string" ? stored.ingestToken.trim() : "";
     if (token === "") {
       return;
     }
+    var hubBase = resolveHubBase(stored.hubBase);
     var items = queueItems.slice(0, MAX_BATCH);
     var riskSignal = queueRisk;
-    var body = {
-      egress_id: typeof stored.egressId === "string" && stored.egressId !== "" ? stored.egressId : "egress-ext-passive",
-      items: items
-    };
-    if (typeof stored.clientId === "string" && stored.clientId !== "") {
-      body.client_id = stored.clientId;
+    var batchCandidates = [];
+    for (var i = 0; i < items.length; i += 1) {
+      var mapped = toBatchItem(items[i], now);
+      if (mapped) {
+        batchCandidates.push(mapped);
+      }
     }
-    if (riskSignal) {
-      body.risk_signal = riskSignal;
+    var useBatchSlot =
+      !riskSignal &&
+      batchCandidates.length > 0 &&
+      (stored.ingestMode === "batch" || batchCandidates.length === items.length);
+
+    var targetUrl;
+    var body;
+    if (useBatchSlot) {
+      targetUrl = hubBase + BATCH_INGEST_PATH;
+      body = {
+        source_origin: "self_passive",
+        items: batchCandidates
+      };
+    } else {
+      targetUrl = hubBase + PASSIVE_INGEST_PATH;
+      body = {
+        egress_id: typeof stored.egressId === "string" && stored.egressId !== "" ? stored.egressId : "egress-ext-passive",
+        items: items
+      };
+      if (typeof stored.clientId === "string" && stored.clientId !== "") {
+        body.client_id = stored.clientId;
+      }
+      if (riskSignal) {
+        body.risk_signal = riskSignal;
+      }
     }
-    var response = await fetch(ENDPOINT, {
+    var response = await fetch(targetUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -203,7 +287,7 @@ if (chrome.storage && chrome.storage.onChanged) {
     if (area !== "local") {
       return;
     }
-    if (changes && (changes.ingestToken || changes.clientId || changes.egressId)) {
+    if (changes && (changes.ingestToken || changes.clientId || changes.egressId || changes.hubBase || changes.ingestMode)) {
       pausedUntil = 0;
       if (queueItems.length > 0 || queueRisk) {
         scheduleFlush(THROTTLE_MS, { replace: true });

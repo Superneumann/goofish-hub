@@ -29,4 +29,21 @@
       // 扩展重载导致 context invalidated 时静默忽略，不影响宿主页面
     }
   });
+
+  // 受控翻页触发：仅响应 extension-worker/sw.js 在 max_pages 上限内发出的翻页指令
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || msg.type !== 'XY_NEXT_PAGE') return;
+      const delayMs = 1800 + Math.floor(Math.random() * 1700);
+      setTimeout(() => {
+        try {
+          const docEl = document.documentElement || document.body;
+          const targetY = docEl ? docEl.scrollHeight : 2000;
+          window.scrollTo({ top: targetY, behavior: 'smooth' });
+        } catch {
+          // ignore scroll failures
+        }
+      }, delayMs);
+    });
+  }
 })();

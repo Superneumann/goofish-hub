@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { createSnapshotStore } from '../snapshot-store.mjs';
+import { SNAPSHOT_BACKEND_SYMBOL, SNAPSHOT_WINDOW_ITEMS_SYMBOL } from '../snapshot-store-common.mjs';
+import { DEFAULT_STOP_WORDS, extractResonanceTokens, jaccardSimilarity } from '../text-utils.mjs';
 
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -79,6 +81,24 @@ export const TREND_DEFAULTS = {
   lowConvMaxWbr24: 0.01,
   lowConvPenalty: 0.80,
   inactiveStatuses: ['sold', 'off', 'delisted', 'offline', 'deleted', '已售', '已下架'],
+
+  // 新品超店均线（初始经验值，待实测校准）
+  storeMedian: {
+    baselineLookbackDays: 14,
+    minStoreSamples: 5,
+    ratioThreshold: 2.0,
+    minBreakoutDelta: 5,
+    maxStaleHours: 96,
+  },
+
+  // 明星店 48h 弱共振榜 v1（初始经验值，待实测校准）
+  resonance: {
+    windowHours: 48,
+    jaccardMin: 0.45,
+    priceDiffMax: 0.25,
+    minSellers: 2,
+    stopWords: DEFAULT_STOP_WORDS,
+  },
 };
 
 function sleepSync(ms) {
@@ -370,24 +390,29 @@ export function evaluateItemTrend(rawPoints, opts = {}) {
   const projDelta24 = v24 * 24;
   baseOut.projDelta24 = roundTo(projDelta24, 2);
 
-  // 7. 72h 前期速率与 accel
+  // 7. 72h 前期速率与 accel（遵守 approx_capped === true 降噪规则：截断态不参与原始 accel 极值冲榜）
   let vPrev = null;
   let accel = null;
-  const anchor72 = findAnchor(
-    metricPts,
-    newestM.ts - 72 * HOUR_MS,
-    newestM.ts - cfg.anchor72RangeHours[1] * HOUR_MS,
-    Math.min(newestM.ts - cfg.anchor72RangeHours[0] * HOUR_MS, anchor24.ts - cfg.minPrevSpanHours * HOUR_MS),
-    metricField
-  );
-  if (anchor72 && anchor24.ts - anchor72.ts >= cfg.minPrevSpanHours * HOUR_MS) {
-    const dtPrevHours = (anchor24.ts - anchor72.ts) / HOUR_MS;
-    const prevDiff = Math.max(0, anchor24.val - anchor72.val);
-    vPrev = prevDiff / scale / dtPrevHours;
-    accel = (v24 + cfg.accelCv) / (vPrev + cfg.accelCv);
-    baseOut.accel = roundTo(accel, 4);
+  const isApproxCappedLatest = Boolean(newestM.approx_capped);
+  if (isApproxCappedLatest) {
+    flags.add('approx_capped_suppressed');
   } else {
-    flags.add('no_72h_baseline');
+    const anchor72 = findAnchor(
+      metricPts,
+      newestM.ts - 72 * HOUR_MS,
+      newestM.ts - cfg.anchor72RangeHours[1] * HOUR_MS,
+      Math.min(newestM.ts - cfg.anchor72RangeHours[0] * HOUR_MS, anchor24.ts - cfg.minPrevSpanHours * HOUR_MS),
+      metricField
+    );
+    if (anchor72 && anchor24.ts - anchor72.ts >= cfg.minPrevSpanHours * HOUR_MS) {
+      const dtPrevHours = (anchor24.ts - anchor72.ts) / HOUR_MS;
+      const prevDiff = Math.max(0, anchor24.val - anchor72.val);
+      vPrev = prevDiff / scale / dtPrevHours;
+      accel = (v24 + cfg.accelCv) / (vPrev + cfg.accelCv);
+      baseOut.accel = roundTo(accel, 4);
+    } else {
+      flags.add('no_72h_baseline');
+    }
   }
 
   // 8. wbr24 与 browseCnt 缺失降级
@@ -548,6 +573,7 @@ export function evaluateItemTrend(rawPoints, opts = {}) {
     stage = 'stale_or_noise';
   } else if (
     !capped1000 &&
+    !isApproxCappedLatest &&
     isNum(accel) &&
     ((isNum(vPrev) && vPrev >= cfg.peakPrevVelMin) || wantNowEff >= 40) &&
     accel <= cfg.peakAccelMax
@@ -555,6 +581,7 @@ export function evaluateItemTrend(rawPoints, opts = {}) {
     stage = 'peaked_falling';
   } else if (
     !browseOnlyMode &&
+    !isApproxCappedLatest &&
     !postCooldownRebaseline &&
     totalSpanHours >= cfg.hotMinSpanHours &&
     metricPts.length >= cfg.hotMinSamples &&
@@ -568,11 +595,12 @@ export function evaluateItemTrend(rawPoints, opts = {}) {
   ) {
     stage = 'rising_hot';
   } else if (
-    (projDelta24 >= cfg.earlyMinDelta24 && trendScore >= cfg.earlyMinScore) ||
-    (projDelta24 >= cfg.hotMinDelta24 && (spikeUnconfirmed || postCooldownRebaseline || totalSpanHours < cfg.hotMinSpanHours))
+    !isApproxCappedLatest &&
+    ((projDelta24 >= cfg.earlyMinDelta24 && trendScore >= cfg.earlyMinScore) ||
+      (projDelta24 >= cfg.hotMinDelta24 && (spikeUnconfirmed || postCooldownRebaseline || totalSpanHours < cfg.hotMinSpanHours)))
   ) {
     stage = 'early_signal';
-  } else if (capped1000 || (wantNowEff >= cfg.steadyWantBase && projDelta24 >= cfg.minActiveDelta24)) {
+  } else if (capped1000 || isApproxCappedLatest || (wantNowEff >= cfg.steadyWantBase && projDelta24 >= cfg.minActiveDelta24)) {
     stage = 'steady';
   } else {
     stage = 'stale_or_noise';
@@ -586,14 +614,349 @@ export function evaluateItemTrend(rawPoints, opts = {}) {
   };
 }
 
+const INACTIVE_STATUS_SET = new Set(['sold', 'off', 'delisted', 'offline', 'deleted', '已售', '已下架']);
+
+function isInactiveStatusVal(status) {
+  if (typeof status !== 'string') return false;
+  return INACTIVE_STATUS_SET.has(status.trim().toLowerCase());
+}
+
+/** 确定性中位数计算（升序排序；偶数取中间两项均值） */
+export function computeMedian(values) {
+  const nums = (Array.isArray(values) ? values : []).filter(isNum).sort((a, b) => a - b);
+  if (nums.length === 0) return null;
+  const mid = Math.floor(nums.length / 2);
+  if (nums.length % 2 === 1) return nums[mid];
+  return (nums[mid - 1] + nums[mid]) / 2;
+}
+
+/**
+ * 基于 SnapshotStore.getItemSeries 返回的升序点位计算有效非负 24h want_cnt 增量 delta_24h
+ * - 完整兼容 browse_cnt === null（不依赖 browse_cnt，严禁将 null 转为 0）
+ * - 最新点处于 approx_capped 截断态时标记 capped，避免跨档阶跃误冲榜
+ */
+export function computeDelta24hFromSeries(series) {
+  const validPts = (Array.isArray(series) ? series : [])
+    .filter((p) => p && isNum(p.captured_at) && isNum(p.want_cnt))
+    .slice()
+    .sort((a, b) => a.captured_at - b.captured_at);
+  if (validPts.length < 2) return null;
+
+  const latest = validPts[validPts.length - 1];
+  const targetTs = latest.captured_at - DAY_MS;
+  const minTs = latest.captured_at - 36 * HOUR_MS;
+
+  // 在 [latest - 36h, latest) 窗内寻找最接近 latest - 24h 的基线点
+  const earlierPts = validPts.slice(0, -1).filter((p) => p.captured_at >= minTs && p.captured_at < latest.captured_at);
+  if (earlierPts.length === 0) return null;
+
+  let anchor = earlierPts[0];
+  let bestDist = Math.abs(anchor.captured_at - targetTs);
+  for (const pt of earlierPts) {
+    const d = Math.abs(pt.captured_at - targetTs);
+    if (d < bestDist) {
+      anchor = pt;
+      bestDist = d;
+    }
+  }
+
+  const rawDelta = latest.want_cnt - anchor.want_cnt;
+  if (!Number.isFinite(rawDelta) || rawDelta < 0) return null;
+  return {
+    delta_24h: rawDelta,
+    latest_want_cnt: latest.want_cnt,
+    latest_captured_at: latest.captured_at,
+    anchor_captured_at: anchor.captured_at,
+    approx_capped: Boolean(latest.approx_capped),
+  };
+}
+
+/**
+ * 新品超店均线（store_median_breakout）纯查询实现
+ * - 严格仅通过 snapshotStore.getSellerItems / getDedupeState / getItemSeries 读取，严禁直接读底层文件
+ * - 严格执行 baseline_seeded_at 冷启动建档护栏：仅 first_seen_at > baseline_seeded_at 的新品参与计算
+ * - 小样本防误报：sample_count >= minStoreSamples（默认 5）
+ * - 零中位数兜底：delta_24h > median_14d * ratioThreshold 且 delta_24h >= minBreakoutDelta
+ */
+export function computeStoreMedianBreakouts({
+  snapshotStore,
+  sellerPool,
+  marks = {},
+  nowMs = Date.now(),
+  config = {},
+  category = null,
+} = {}) {
+  if (!snapshotStore || !sellerPool) return [];
+  const cfg = {
+    ...TREND_DEFAULTS.storeMedian,
+    ...(config && typeof config === 'object' ? config : {}),
+  };
+  const lookbackDays = isNum(cfg.baselineLookbackDays) && cfg.baselineLookbackDays > 0 ? cfg.baselineLookbackDays : 14;
+  const minSamples = isNum(cfg.minStoreSamples) && cfg.minStoreSamples >= 1 ? Math.trunc(cfg.minStoreSamples) : 5;
+  const ratioThreshold = isNum(cfg.ratioThreshold) && cfg.ratioThreshold > 0 ? cfg.ratioThreshold : 2.0;
+  const minBreakoutDelta = isNum(cfg.minBreakoutDelta) && cfg.minBreakoutDelta >= 0 ? cfg.minBreakoutDelta : 5;
+  const maxStaleHours = isNum(cfg.maxStaleHours) && cfg.maxStaleHours > 0 ? cfg.maxStaleHours : 96;
+
+  const sinceMs = nowMs - lookbackDays * DAY_MS;
+  const sellers = sellerPool.listStarSellers({ enabledOnly: true, category });
+  const breakouts = [];
+
+  for (const seller of sellers) {
+    // 冷启动防炸榜：未封板明星店严禁进入新品均线计算
+    if (!isNum(seller.baseline_seeded_at)) continue;
+
+    const sellerItems = snapshotStore.getSellerItems(seller.seller_id, sinceMs);
+    if (!Array.isArray(sellerItems) || sellerItems.length === 0) continue;
+
+    const eligibleNewItems = [];
+    for (const item of sellerItems) {
+      if (!item || !item.item_id) continue;
+      const dedupeState = snapshotStore.getDedupeState(item.item_id);
+      if (!dedupeState || !isNum(dedupeState.first_seen_at)) continue;
+      // 硬口径：必须 first_seen_at > baseline_seeded_at
+      if (dedupeState.first_seen_at <= seller.baseline_seeded_at) continue;
+      // 剔除非在售商品
+      if (isInactiveStatusVal(dedupeState.last_status)) continue;
+
+      const series = snapshotStore.getItemSeries(item.item_id, sinceMs);
+      const deltaInfo = computeDelta24hFromSeries(series);
+      if (!deltaInfo) continue;
+
+      // 过滤超过新鲜度窗口未更新的停更旧品，避免过期新品长期霸榜
+      if ((nowMs - deltaInfo.latest_captured_at) / HOUR_MS > maxStaleHours) continue;
+
+      const isCapped = Boolean(dedupeState.approx_capped) || deltaInfo.approx_capped;
+      if (isCapped) continue;
+
+      eligibleNewItems.push({
+        item,
+        dedupeState,
+        delta_24h: deltaInfo.delta_24h,
+        latest_want_cnt: deltaInfo.latest_want_cnt,
+        latest_captured_at: deltaInfo.latest_captured_at,
+      });
+    }
+
+    const sampleCount = eligibleNewItems.length;
+    if (sampleCount < minSamples) continue;
+
+    const median14d = computeMedian(eligibleNewItems.map((x) => x.delta_24h));
+    if (!isNum(median14d)) continue;
+
+    for (const cand of eligibleNewItems) {
+      const mark = hasOwn(marks, cand.item.item_id) ? marks[cand.item.item_id] : null;
+      if (mark?.dismissed || mark?.tier === 'C') continue;
+
+      const meetsRatio = cand.delta_24h > median14d * ratioThreshold;
+      const meetsMinDelta = cand.delta_24h >= minBreakoutDelta;
+      if (!meetsRatio || !meetsMinDelta) continue;
+
+      breakouts.push({
+        item_id: cand.item.item_id,
+        seller_id: seller.seller_id,
+        category: seller.category,
+        title: cand.item.title || '',
+        price: isNum(cand.dedupeState.last_price) ? cand.dedupeState.last_price : cand.item.last_price ?? null,
+        want_cnt: cand.latest_want_cnt,
+        browse_cnt: isNum(cand.item.browse_cnt) ? cand.item.browse_cnt : null,
+        status: cand.dedupeState.last_status,
+        first_seen_at: cand.dedupeState.first_seen_at,
+        last_captured_at: cand.latest_captured_at,
+        breakout: true,
+        delta_24h: cand.delta_24h,
+        store_median_14d: roundTo(median14d, 2),
+        sample_count: sampleCount,
+        breakout_ratio: median14d > 0 ? roundTo(cand.delta_24h / median14d, 2) : null,
+      });
+    }
+  }
+
+  breakouts.sort((a, b) => b.delta_24h - a.delta_24h || (b.breakout_ratio ?? 0) - (a.breakout_ratio ?? 0));
+  return breakouts;
+}
+
+/**
+ * 明星店 48h 弱共振榜（v1 零依赖确定性实现）
+ * - 严格通过 snapshotStore.getSellerItems / getDedupeState 读取，严禁直接读底层文件
+ * - 仅限 star_sellers 中 enabled && baseline_seeded_at !== null 的卖家
+ * - 仅限 first_seen_at > baseline_seeded_at 且 48h 窗口内在售新品
+ * - 仅同 category 内、不同 seller_id 间比对，Jaccard >= 0.45 且对称价差 <= 25%
+ * - 连通分量聚类，仅保留 >= 2 家不同明星店的簇
+ */
+export function computeResonanceClusters({
+  snapshotStore,
+  sellerPool,
+  marks = {},
+  nowMs = Date.now(),
+  config = {},
+  category = null,
+} = {}) {
+  if (!snapshotStore || !sellerPool) return [];
+  const cfg = {
+    ...TREND_DEFAULTS.resonance,
+    ...(config && typeof config === 'object' ? config : {}),
+  };
+  const windowHours = isNum(cfg.windowHours) && cfg.windowHours > 0 ? cfg.windowHours : 48;
+  const jaccardMin = isNum(cfg.jaccardMin) && cfg.jaccardMin > 0 ? cfg.jaccardMin : 0.45;
+  const priceDiffMax = isNum(cfg.priceDiffMax) && cfg.priceDiffMax >= 0 ? cfg.priceDiffMax : 0.25;
+  const minSellers = isNum(cfg.minSellers) && cfg.minSellers >= 2 ? Math.trunc(cfg.minSellers) : 2;
+  const stopWords = Array.isArray(cfg.stopWords) && cfg.stopWords.length > 0 ? cfg.stopWords : DEFAULT_STOP_WORDS;
+
+  const windowMs = windowHours * HOUR_MS;
+  const sinceMs = nowMs - windowMs;
+  const sellers = sellerPool.listStarSellers({ enabledOnly: true, category });
+
+  // 按 category 分组收集符合条件的候选新品
+  const byCategory = new Map();
+
+  for (const seller of sellers) {
+    if (!isNum(seller.baseline_seeded_at)) continue;
+
+    const sellerItems = snapshotStore.getSellerItems(seller.seller_id, sinceMs);
+    if (!Array.isArray(sellerItems) || sellerItems.length === 0) continue;
+
+    for (const item of sellerItems) {
+      if (!item || !item.item_id) continue;
+      const mark = hasOwn(marks, item.item_id) ? marks[item.item_id] : null;
+      if (mark?.dismissed || mark?.tier === 'C') continue;
+
+      const dedupeState = snapshotStore.getDedupeState(item.item_id);
+      if (!dedupeState || !isNum(dedupeState.first_seen_at)) continue;
+      // 严禁存量建档商品进入共振榜
+      if (dedupeState.first_seen_at <= seller.baseline_seeded_at) continue;
+      // 严禁超出 48h 窗口（或未来时间）的商品进入共振榜
+      const ageMs = nowMs - dedupeState.first_seen_at;
+      if (ageMs < 0 || ageMs > windowMs) continue;
+      // 严禁已售/下架商品进入共振榜
+      if (isInactiveStatusVal(dedupeState.last_status)) continue;
+
+      const price = isNum(dedupeState.last_price) ? dedupeState.last_price : item.last_price;
+      if (!isNum(price) || price <= 0) continue;
+
+      const title = item.title || '';
+      const tokens = extractResonanceTokens(title, stopWords);
+      if (tokens.size === 0) continue;
+
+      const candidate = {
+        item_id: item.item_id,
+        seller_id: seller.seller_id,
+        category: seller.category,
+        title,
+        price,
+        want_cnt: isNum(item.want_cnt) ? item.want_cnt : null,
+        first_seen_at: dedupeState.first_seen_at,
+        cover_dhash: item.cover_dhash ?? null,
+        tokens,
+      };
+
+      let list = byCategory.get(seller.category);
+      if (!list) {
+        list = [];
+        byCategory.set(seller.category, list);
+      }
+      list.push(candidate);
+    }
+  }
+
+  const clusters = [];
+
+  for (const [cat, items] of byCategory.entries()) {
+    if (items.length < minSellers) continue;
+
+    // 建图：仅同赛道、不同 seller_id、Jaccard >= jaccardMin 且对称价差 <= priceDiffMax
+    const adj = Array.from({ length: items.length }, () => []);
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        if (a.seller_id === b.seller_id) continue;
+
+        const maxP = Math.max(a.price, b.price);
+        if (maxP <= 0) continue;
+        const priceDiff = Math.abs(a.price - b.price) / maxP;
+        if (priceDiff > priceDiffMax) continue;
+
+        const sim = jaccardSimilarity(a.tokens, b.tokens);
+        if (sim < jaccardMin) continue;
+
+        adj[i].push({ to: j, sim });
+        adj[j].push({ to: i, sim });
+      }
+    }
+
+    // BFS 连通分量聚类
+    const visited = new Uint8Array(items.length);
+    for (let start = 0; start < items.length; start += 1) {
+      if (visited[start] || adj[start].length === 0) continue;
+
+      const queue = [start];
+      visited[start] = 1;
+      const compIndices = [];
+      let maxJaccard = 0;
+
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        compIndices.push(cur);
+        for (const edge of adj[cur]) {
+          if (edge.sim > maxJaccard) maxJaccard = edge.sim;
+          if (!visited[edge.to]) {
+            visited[edge.to] = 1;
+            queue.push(edge.to);
+          }
+        }
+      }
+
+      const members = compIndices.map((idx) => items[idx]);
+      const distinctSellers = new Set(members.map((m) => m.seller_id));
+      if (distinctSellers.size < minSellers) continue;
+
+      members.sort((a, b) => a.first_seen_at - b.first_seen_at || a.item_id.localeCompare(b.item_id));
+      const prices = members.map((m) => m.price);
+      clusters.push({
+        cluster_id: `res-${cat}-${members[0].item_id}`,
+        label: '疑似同款共振',
+        needs_manual_review: true,
+        category: cat,
+        seller_count: distinctSellers.size,
+        item_count: members.length,
+        max_jaccard: roundTo(maxJaccard, 4),
+        price_range: {
+          min: Math.min(...prices),
+          max: Math.max(...prices),
+        },
+        items: members.map((m) => ({
+          item_id: m.item_id,
+          seller_id: m.seller_id,
+          title: m.title,
+          price: m.price,
+          want_cnt: m.want_cnt,
+          first_seen_at: m.first_seen_at,
+          cover_dhash: m.cover_dhash ?? null,
+        })),
+      });
+    }
+  }
+
+  clusters.sort(
+    (a, b) =>
+      b.seller_count - a.seller_count ||
+      b.max_jaccard - a.max_jaccard ||
+      b.item_count - a.item_count ||
+      a.cluster_id.localeCompare(b.cluster_id),
+  );
+  return clusters;
+}
+
 const FEEDBACK_ACTION_MAP = {
   pin: 'adopted',
+  adopt: 'adopted',
   to_draft: 'adopted',
   missed_hot: 'adopted',
   open_link: 'adopted',
   unpin: 'modified',
   restore: 'modified',
   dismiss: 'ignored',
+  ignore: 'ignored',
 };
 
 export class TrendsService {
@@ -603,11 +966,28 @@ export class TrendsService {
     indexFlushDebounceMs = 0,
     opsLogger = null,
     snapshotStore = null,
+    sellerPool = null,
   } = {}) {
     this.dataDir = dataDir;
-    this.config = { ...TREND_DEFAULTS, ...config };
+    this.config = {
+      ...TREND_DEFAULTS,
+      ...config,
+      storeMedian: {
+        ...TREND_DEFAULTS.storeMedian,
+        ...(config?.storeMedian || {}),
+      },
+      resonance: {
+        ...TREND_DEFAULTS.resonance,
+        ...(config?.resonance || {}),
+        stopWords:
+          Array.isArray(config?.resonance?.stopWords) && config.resonance.stopWords.length > 0
+            ? config.resonance.stopWords
+            : TREND_DEFAULTS.resonance.stopWords,
+      },
+    };
     this.indexFlushDebounceMs = Math.max(0, Number(indexFlushDebounceMs) || 0);
     this.opsLogger = opsLogger;
+    this.sellerPool = sellerPool;
     fs.mkdirSync(this.dataDir, { recursive: true });
 
     this.snapshotStore =
@@ -943,56 +1323,93 @@ export class TrendsService {
     return { received: (items || []).length, written, deduped };
   }
 
-  /** 跨 UTC 月流式重建 index.json（跳过半行损坏 JSON 并留证，合并期间新到的增量写入） */
-  async rebuildIndex({ nowMs = Date.now(), cooldownWindowsByEgress = {} } = {}) {
+  /** 重建 index.json：SQLite 后端严格走 SnapshotStore 滚动窗口分批重建（绝不读 NDJSON），文件后端走跨 UTC 月流式扫描 */
+  async rebuildIndex({ nowMs = Date.now(), cooldownWindowsByEgress = {}, windowHours = null } = {}) {
     return this._serialize(async () => {
       this.flushIndexSync();
       this._rebuilding = true;
       this._pendingDuringRebuild = [];
       const startMs = Date.now();
       try {
-        const months = [prevUtcMonthStr(nowMs), utcMonthStr(nowMs)];
-        const grouped = new Map();
+        const effectiveWindowMs =
+          isNum(windowHours) && windowHours > 0 ? windowHours * HOUR_MS : this.config.hotWindowDays * DAY_MS;
+        const cutoff = nowMs - effectiveWindowMs;
+        const isSqliteBackend =
+          this.snapshotStore?.[SNAPSHOT_BACKEND_SYMBOL] === 'sqlite' &&
+          typeof this.snapshotStore?.[SNAPSHOT_WINDOW_ITEMS_SYMBOL] === 'function';
+
+        const items = {};
         let scannedLines = 0;
         let corruptLines = 0;
 
-        for (const m of months) {
-          const file = path.join(this.dataDir, `snapshots-${m}.ndjson`);
-          if (!fs.existsSync(file)) continue;
-          const rl = readline.createInterface({ input: fs.createReadStream(file, 'utf8'), crlfDelay: Infinity });
-          for await (const line of rl) {
-            const trimmed = line.trim();
-            if (!trimmed) continue;
-            scannedLines += 1;
-            try {
-              const obj = JSON.parse(trimmed);
-              const tsVal = isNum(obj?.ts) ? obj.ts : isNum(obj?.captured_at) ? obj.captured_at : null;
-              const id = obj?.item_id ? String(obj.item_id).trim() : '';
-              if (!obj || !id || FORBIDDEN_ITEM_KEYS.has(id) || tsVal === null) throw new Error('missing_required_fields');
-              if (!isNum(obj.ts)) obj.ts = tsVal;
-              if (obj.status === 'unknown' && typeof obj.rawStatus === 'string' && obj.rawStatus.trim() !== '') {
-                obj.status = obj.rawStatus;
+        if (isSqliteBackend) {
+          let afterItemId = '';
+          const pageLimit = 500;
+          while (true) {
+            const batchIds = this.snapshotStore[SNAPSHOT_WINDOW_ITEMS_SYMBOL](cutoff, {
+              limit: pageLimit,
+              afterItemId,
+            });
+            if (!Array.isArray(batchIds) || batchIds.length === 0) break;
+
+            for (const itemId of batchIds) {
+              if (!itemId || FORBIDDEN_ITEM_KEYS.has(itemId)) continue;
+              const series = this.snapshotStore.getItemSeries(itemId, cutoff);
+              if (!Array.isArray(series) || series.length === 0) continue;
+              scannedLines += series.length;
+              const normalized = normalizePoints(series).filter((p) => p.ts >= cutoff);
+              if (normalized.length === 0) continue;
+              const egressId = normalized[normalized.length - 1].egress_id;
+              const cw = cooldownWindowsByEgress[egressId] || [];
+              items[itemId] = {
+                points: normalized,
+                eval: evaluateItemTrend(normalized, { config: this.config, cooldownWindows: cw, nowMs }),
+              };
+            }
+
+            afterItemId = batchIds[batchIds.length - 1];
+            if (batchIds.length < pageLimit) break;
+          }
+        } else {
+          const months = [prevUtcMonthStr(nowMs), utcMonthStr(nowMs)];
+          const grouped = new Map();
+
+          for (const m of months) {
+            const file = path.join(this.dataDir, `snapshots-${m}.ndjson`);
+            if (!fs.existsSync(file)) continue;
+            const rl = readline.createInterface({ input: fs.createReadStream(file, 'utf8'), crlfDelay: Infinity });
+            for await (const line of rl) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              scannedLines += 1;
+              try {
+                const obj = JSON.parse(trimmed);
+                const tsVal = isNum(obj?.ts) ? obj.ts : isNum(obj?.captured_at) ? obj.captured_at : null;
+                const id = obj?.item_id ? String(obj.item_id).trim() : '';
+                if (!obj || !id || FORBIDDEN_ITEM_KEYS.has(id) || tsVal === null) throw new Error('missing_required_fields');
+                if (!isNum(obj.ts)) obj.ts = tsVal;
+                if (obj.status === 'unknown' && typeof obj.rawStatus === 'string' && obj.rawStatus.trim() !== '') {
+                  obj.status = obj.rawStatus;
+                }
+                if (!grouped.has(id)) grouped.set(id, []);
+                grouped.get(id).push(obj);
+              } catch {
+                corruptLines += 1;
+                fs.appendFileSync(this.quarantinePath, `[${new Date().toISOString()}] ${m}: ${trimmed}\n`, 'utf8');
               }
-              if (!grouped.has(id)) grouped.set(id, []);
-              grouped.get(id).push(obj);
-            } catch {
-              corruptLines += 1;
-              fs.appendFileSync(this.quarantinePath, `[${new Date().toISOString()}] ${m}: ${trimmed}\n`, 'utf8');
             }
           }
-        }
 
-        const items = {};
-        const cutoff = nowMs - this.config.hotWindowDays * DAY_MS;
-        for (const [itemId, pts] of grouped.entries()) {
-          const normalized = normalizePoints(pts).filter((p) => p.ts >= cutoff);
-          if (normalized.length === 0) continue;
-          const egressId = normalized[normalized.length - 1].egress_id;
-          const cw = cooldownWindowsByEgress[egressId] || [];
-          items[itemId] = {
-            points: normalized,
-            eval: evaluateItemTrend(normalized, { config: this.config, cooldownWindows: cw, nowMs }),
-          };
+          for (const [itemId, pts] of grouped.entries()) {
+            const normalized = normalizePoints(pts).filter((p) => p.ts >= cutoff);
+            if (normalized.length === 0) continue;
+            const egressId = normalized[normalized.length - 1].egress_id;
+            const cw = cooldownWindowsByEgress[egressId] || [];
+            items[itemId] = {
+              points: normalized,
+              eval: evaluateItemTrend(normalized, { config: this.config, cooldownWindows: cw, nowMs }),
+            };
+          }
         }
 
         this.index = {
@@ -1003,7 +1420,7 @@ export class TrendsService {
           items,
         };
 
-        // 补回 rebuild 流式扫描期间并发到达的增量快照，避免覆盖丢失
+        // 补回 rebuild 扫描期间并发到达的增量快照，避免覆盖丢失
         for (const pending of this._pendingDuringRebuild) {
           this._applyRowToIndex(pending.itemId, pending.row, pending.cooldownWindows);
         }
@@ -1014,17 +1431,81 @@ export class TrendsService {
         this.flushIndexSync();
         this._maybeWriteDailyTopSnapshot(nowMs);
 
-        return { scannedLines, corruptLines, itemCount: Object.keys(this.index.items).length, elapsedMs: Date.now() - startMs };
+        return {
+          scannedLines,
+          corruptLines,
+          itemCount: Object.keys(this.index.items).length,
+          backend: isSqliteBackend ? 'sqlite' : 'file',
+          elapsedMs: Date.now() - startMs,
+        };
       } finally {
         this._rebuilding = false;
       }
     });
   }
 
-  /** 双 Tab 榜单查询（实时复核 96h 过期失效 + 顺手触发跨天懒快照） */
-  getRanking({ tab = 'rising', minPrice = null, maxPrice = null, minScore = null, limit = 50, q = '', nowMs = Date.now() } = {}) {
+  setSellerPool(sellerPool) {
+    this.sellerPool = sellerPool;
+  }
+
+  /** 计算新品超店均线命中列表（严格经由 SnapshotStore 查询接口，不读底层文件） */
+  computeStoreMedianBreakouts({ nowMs = Date.now(), sellerPool = null, config = null, category = null } = {}) {
+    const activePool = sellerPool || this.sellerPool;
+    return computeStoreMedianBreakouts({
+      snapshotStore: this.snapshotStore,
+      sellerPool: activePool,
+      marks: this.marks,
+      nowMs,
+      config: { ...this.config.storeMedian, ...(config || {}) },
+      category,
+    });
+  }
+
+  /** 计算明星店 48h 弱共振榜（严格经由 SnapshotStore 查询接口，不读底层文件） */
+  computeResonanceClusters({ nowMs = Date.now(), sellerPool = null, config = null, category = null } = {}) {
+    const activePool = sellerPool || this.sellerPool;
+    return computeResonanceClusters({
+      snapshotStore: this.snapshotStore,
+      sellerPool: activePool,
+      marks: this.marks,
+      nowMs,
+      config: { ...this.config.resonance, ...(config || {}) },
+      category,
+    });
+  }
+
+  /** 双 Tab 榜单查询（实时复核 96h 过期失效 + 顺手触发跨天懒快照 + 可选附加新品超店均线） */
+  getRanking({ tab = 'rising', view = null, category = null, minPrice = null, maxPrice = null, minScore = null, limit = 50, q = '', nowMs = Date.now() } = {}) {
     this._maybeWriteDailyTopSnapshot(nowMs);
     const queryLower = String(q || '').trim().toLowerCase();
+    const breakouts = this.sellerPool
+      ? this.computeStoreMedianBreakouts({ nowMs, category })
+      : [];
+    const breakoutByItem = new Map(breakouts.map((b) => [b.item_id, b]));
+
+    if (view === 'breakout') {
+      const filteredBreakouts = breakouts
+        .filter((b) => {
+          if (isNum(minPrice) && (!isNum(b.price) || b.price < minPrice)) return false;
+          if (isNum(maxPrice) && (!isNum(b.price) || b.price > maxPrice)) return false;
+          if (queryLower && !b.item_id.toLowerCase().includes(queryLower) && !String(b.title || '').toLowerCase().includes(queryLower)) {
+            return false;
+          }
+          return true;
+        })
+        .map((b) => ({
+          ...b,
+          store_median_breakout: {
+            breakout: b.breakout,
+            delta_24h: b.delta_24h,
+            store_median_14d: b.store_median_14d,
+            sample_count: b.sample_count,
+            breakout_ratio: b.breakout_ratio,
+          },
+        }));
+      return filteredBreakouts.slice(0, limit);
+    }
+
     const rows = [];
 
     for (const [itemId, entry] of Object.entries(this.index.items || {})) {
@@ -1063,7 +1544,24 @@ export class TrendsService {
         continue;
       }
 
-      rows.push({ item_id: itemId, ...ev, pinned: Boolean(mark.pinned), dismissed: Boolean(mark.dismissed), tier: mark.tier || 'B' });
+      const b = breakoutByItem.get(itemId);
+      const row = {
+        item_id: itemId,
+        ...ev,
+        pinned: Boolean(mark.pinned),
+        dismissed: Boolean(mark.dismissed),
+        tier: mark.tier || 'B',
+      };
+      if (b) {
+        row.store_median_breakout = {
+          breakout: b.breakout,
+          delta_24h: b.delta_24h,
+          store_median_14d: b.store_median_14d,
+          sample_count: b.sample_count,
+          breakout_ratio: b.breakout_ratio,
+        };
+      }
+      rows.push(row);
     }
 
     rows.sort((a, b) => {
@@ -1095,28 +1593,45 @@ export class TrendsService {
     return Boolean(ev?.flags?.includes('inactive_status'));
   }
 
-  /** 人工操作 + Tier C 停采联动 + 无感埋点 */
+  /** 人工操作 + Tier C 停采联动 + 无感埋点（支持 adopt / ignore 与既有动作） */
   recordMarkAction({ item_id, action, reason = null, rank = null, nowMs = Date.now() }) {
     const id = String(item_id || '').trim();
-    const validActions = new Set(['pin', 'unpin', 'dismiss', 'restore', 'to_draft', 'open_link', 'missed_hot']);
-    if (!id || !validActions.has(action)) {
+    const validActions = new Set([
+      'pin',
+      'unpin',
+      'dismiss',
+      'ignore',
+      'adopt',
+      'restore',
+      'to_draft',
+      'open_link',
+      'missed_hot',
+    ]);
+    if (!id || FORBIDDEN_ITEM_KEYS.has(id) || !validActions.has(action)) {
       throw new Error('INVALID_MARK_ACTION');
     }
 
-    const mark = { pinned: false, dismissed: false, tier: 'B', ...(this.marks[id] || {}) };
+    const mark = { pinned: false, dismissed: false, adopted: false, tier: 'B', ...(this.marks[id] || {}) };
     if (action === 'pin') {
       mark.pinned = true;
       mark.dismissed = false;
       mark.tier = 'A';
     } else if (action === 'unpin') {
       mark.pinned = false;
-    } else if (action === 'dismiss') {
+    } else if (action === 'dismiss' || action === 'ignore') {
       mark.dismissed = true;
+      mark.pinned = false;
+      mark.tier = 'C';
+      mark.reason = reason || '';
+    } else if (action === 'adopt') {
+      mark.adopted = true;
+      mark.dismissed = false;
       mark.pinned = false;
       mark.tier = 'C';
       mark.reason = reason || '';
     } else if (action === 'restore') {
       mark.dismissed = false;
+      mark.adopted = false;
       mark.tier = 'B';
     } else if (action === 'missed_hot') {
       mark.pinned = true;
@@ -1124,7 +1639,7 @@ export class TrendsService {
       mark.tier = 'A';
     }
 
-    if (['pin', 'unpin', 'dismiss', 'restore', 'missed_hot'].includes(action)) {
+    if (['pin', 'unpin', 'dismiss', 'ignore', 'adopt', 'restore', 'missed_hot'].includes(action)) {
       if (this._marksCorrupt) {
         const err = new Error('MARKS_STORE_CORRUPT');
         err.code = 'MARKS_STORE_CORRUPT';

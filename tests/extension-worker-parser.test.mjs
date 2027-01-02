@@ -15,6 +15,10 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import { createTrendsService } from '../hub/src/services/trends.mjs';
+import { createSellerPoolService } from '../hub/src/seller-pool.mjs';
+import { createSnapshotStore } from '../hub/src/snapshot-store.mjs';
+import { TaskQueue } from '../hub/src/services/task-queue.mjs';
+import { createWorkerRuntime, isTargetPayloadForTask as swIsTargetPayloadForTask } from '../extension-worker/sw.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -231,8 +235,8 @@ test('1. 解析 pc.search：绕开 wantNum=0 坑点、处理缺失昵称与万�
   assert.equal(payload.items[0].seller_id, 'enc_seller_abc123==');
   assert.equal(payload.items[0].seller_nick, '');
 
-  // 第 2 条：无 r3 标签 -> wantCnt = 0
-  assert.equal(payload.items[1].wantCnt, 0);
+  // 第 2 条：无 r3 标签 -> 缺失想要字段必须为 null，严禁静默填 0
+  assert.equal(payload.items[1].wantCnt, null);
   assert.equal(payload.items[1].wantRaw, null);
 
   // 第 3 条："1.2万人想要" -> 12000 且 approx_capped = true
@@ -483,6 +487,7 @@ test('6. 扩展配置页与版本号回归：options_page 注册、5 个配置�
   const extDir = path.resolve(__dirname, '../extension-worker');
   const manifest = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
   assert.equal(manifest.options_page, 'options.html');
+  assert.equal(manifest.background?.type, 'module');
   assert.deepEqual(manifest.permissions, ['alarms', 'storage', 'tabs']);
 
   const optionFields = ['hubBase', 'workerId', 'egressId', 'workerToken', 'hubToken'];
@@ -499,11 +504,8 @@ test('6. 扩展配置页与版本号回归：options_page 注册、5 个配置�
   assert.ok(sw.includes('getManifest'), 'sw.js 应通过 getManifest 读取版本号');
 });
 
-test('7. 真实加载 sw.js 验证 seller_list ref 过滤与 verify 失败不脑裂租约', async () => {
-  const swPath = path.resolve(__dirname, '../extension-worker/sw.js');
-  const swCode = fs.readFileSync(swPath, 'utf8');
-
-  function loadSwSandbox(fetchImpl, initialActive = {}) {
+test('7. 真实 ESM 导入 sw.js 验证 seller_list ref 过滤与 verify 失败不脑裂租约', async () => {
+  function loadSwRuntime(fetchImpl, initialActive = {}) {
     const localStore = {
       hubBase: 'http://127.0.0.1:18780',
       workerId: 'w-test',
@@ -514,14 +516,14 @@ test('7. 真实加载 sw.js 验证 seller_list ref 过滤与 verify 失败不脑
     const sessionStore = {
       activeTaskByTab: structuredClone(initialActive),
     };
-    let messageHandler = null;
     const removedTabs = [];
-    const chrome = {
+    const tabMessages = [];
+    const chromeApi = {
       runtime: {
         getManifest: () => ({ version: '0.3.2' }),
         onInstalled: { addListener: () => {} },
         onStartup: { addListener: () => {} },
-        onMessage: { addListener: (fn) => { messageHandler = fn; } },
+        onMessage: { addListener: () => {} },
       },
       alarms: {
         get: (_name, cb) => cb && cb({}),
@@ -554,35 +556,21 @@ test('7. 真实加载 sw.js 验证 seller_list ref 过滤与 verify 失败不脑
         create: async () => ({ id: 99 }),
         update: async (id) => ({ id, windowId: 1 }),
         remove: async (id) => { removedTabs.push(id); },
+        sendMessage: async (id, msg) => { tabMessages.push({ id, msg }); },
         onRemoved: { addListener: () => {} },
       },
       windows: {
         update: async () => {},
       },
     };
-    const sandbox = {
-      chrome,
-      fetch: fetchImpl,
-      URL,
-      Date,
-      Math,
-      JSON,
-      String,
-      Number,
-      Boolean,
-      Array,
-      Object,
-      RegExp,
-      Promise,
-      console: { warn: () => {}, error: () => {}, log: () => {} },
-    };
-    vm.runInNewContext(swCode, sandbox, { filename: 'sw.js' });
+    const runtime = createWorkerRuntime({ chromeApi, fetchImpl });
     return {
-      isTargetPayloadForTask: sandbox.isTargetPayloadForTask,
-      sendMessage: (msg, sender) => messageHandler(msg, sender),
+      isTargetPayloadForTask: swIsTargetPayloadForTask,
+      sendMessage: (msg, sender) => runtime.handleMessage(msg, sender),
       localStore,
       sessionStore,
       removedTabs,
+      tabMessages,
       flush: async () => {
         await new Promise((r) => setTimeout(r, 15));
       },
@@ -590,7 +578,7 @@ test('7. 真实加载 sw.js 验证 seller_list ref 过滤与 verify 失败不脑
   }
 
   // 7a. 真实 sw.js 的 isTargetPayloadForTask 负路径：seller_list ref 不匹配必须返回 false
-  const envCheck = loadSwSandbox(async () => ({ ok: true, status: 200 }));
+  const envCheck = loadSwRuntime(async () => ({ ok: true, status: 200 }));
   assert.equal(
     envCheck.isTargetPayloadForTask(
       { kind: 'seller_list', ref: 'seller-A' },
@@ -616,42 +604,594 @@ test('7. 真实加载 sw.js 验证 seller_list ref 过滤与 verify 失败不脑
 
   // 7b. /api/worker/verify 返回 500：不延长本地 lease_until，且记录 lastWorkerError(stage='verify')
   const baseLease = Date.now() + 10_000;
-  const env500 = loadSwSandbox(
+  const env500 = loadSwRuntime(
     async () => ({ ok: false, status: 500 }),
     { '11': { task_id: 1, lease_id: 'l-1', kind: 'item_detail', ref: 'it-1', lease_until: baseLease } },
   );
-  env500.sendMessage(
+  await env500.sendMessage(
     { type: 'PASSIVE_INGEST', payload: { risk_signal: { code: 'search.shade', api: 'pc.search' } } },
     { tab: { id: 11 } },
   );
-  await env500.flush();
   assert.equal(env500.sessionStore.activeTaskByTab['11'].lease_until, baseLease);
   assert.equal(env500.localStore.lastWorkerError.step, 'verify');
   assert.equal(env500.localStore.lastWorkerError.status, 500);
 
   // 7c. /api/worker/verify 网络抛错：不延长本地 lease_until，且记录 lastWorkerError(stage='verify')
-  const envNet = loadSwSandbox(
+  const envNet = loadSwRuntime(
     async () => { throw new Error('network_down'); },
     { '12': { task_id: 2, lease_id: 'l-2', kind: 'item_detail', ref: 'it-2', lease_until: baseLease } },
   );
-  envNet.sendMessage(
+  await envNet.sendMessage(
     { type: 'PASSIVE_INGEST', payload: { risk_signal: { code: 'search.shade', api: 'pc.search' } } },
     { tab: { id: 12 } },
   );
-  await envNet.flush();
   assert.equal(envNet.sessionStore.activeTaskByTab['12'].lease_until, baseLease);
   assert.equal(envNet.localStore.lastWorkerError.step, 'verify');
   assert.match(envNet.localStore.lastWorkerError.message, /network_down/);
 
   // 7d. /api/worker/verify 返回 200：成功延长本地 lease_until
-  const envOk = loadSwSandbox(
+  const envOk = loadSwRuntime(
     async () => ({ ok: true, status: 200 }),
     { '13': { task_id: 3, lease_id: 'l-3', kind: 'item_detail', ref: 'it-3', lease_until: baseLease } },
   );
-  envOk.sendMessage(
+  await envOk.sendMessage(
     { type: 'PASSIVE_INGEST', payload: { risk_signal: { code: 'search.shade', api: 'pc.search' } } },
     { tab: { id: 13 } },
   );
-  await envOk.flush();
   assert.ok(envOk.sessionStore.activeTaskByTab['13'].lease_until > baseLease + 100_000);
+});
+
+test('8. P1-4 回归：main-hook 严格区分缺字段(null)与明确0人想要(0)，sw.js 真实经由 batch-mapper 清洗主图与截断计数', async () => {
+  // 8a. pc.search 与 xyh.item.list：缺想要标签 -> null；明确 "0人想要" -> 0
+  const searchMixed = parser.parseMtopResponse({
+    url: 'https://h5api.m.goofish.com/h5/mtop.taobao.idlemtopsearch.pc.search/1.0/',
+    responseText: JSON.stringify({
+      api: 'mtop.taobao.idlemtopsearch.pc.search',
+      ret: ['SUCCESS::ok'],
+      data: {
+        resultList: [
+          {
+            data: {
+              item: {
+                main: {
+                  clickParam: { args: { item_id: 's-missing', price: '100', seller_id: 'sel-1' } },
+                  exContent: { itemId: 's-missing', title: '无标签商品', fishTags: {} },
+                },
+              },
+            },
+          },
+          {
+            data: {
+              item: {
+                main: {
+                  clickParam: { args: { item_id: 's-zero', price: '100', seller_id: 'sel-1' } },
+                  exContent: {
+                    itemId: 's-zero',
+                    title: '明确零想要商品',
+                    fishTags: { r3: { tagList: [{ data: { labelId: '9', content: '0人想要' } }] } },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    }),
+  });
+  assert.strictEqual(searchMixed.items[0].wantCnt, null);
+  assert.strictEqual(searchMixed.items[1].wantCnt, 0);
+
+  const listMixed = parser.parseMtopResponse({
+    url: 'https://h5api.m.goofish.com/h5/mtop.idle.web.xyh.item.list/1.0/',
+    body: 'data=' + encodeURIComponent(JSON.stringify({ userId: '2200123456', pageNumber: 1 })),
+    responseText: JSON.stringify({
+      api: 'mtop.idle.web.xyh.item.list',
+      ret: ['SUCCESS::ok'],
+      data: {
+        nextPage: false,
+        cardList: [
+          { cardData: { id: 'l-missing', itemStatus: 0, title: '在售缺标签', priceInfo: { price: '88' }, itemLabelDataVO: {} } },
+          {
+            cardData: {
+              id: 'l-zero',
+              itemStatus: 0,
+              title: '在售明确0人想要',
+              priceInfo: { price: '88' },
+              itemLabelDataVO: { labelData: { r3: { tagList: [{ data: { labelId: '9', content: '0人想要' } }] } } },
+            },
+          },
+        ],
+      },
+    }),
+  });
+  assert.strictEqual(listMixed.items[0].wantCnt, null);
+  assert.strictEqual(listMixed.items[1].wantCnt, 0);
+
+  // 8b. 真实 sw.js 入口调用 batch-mapper.mjs（经 counts.mjs 与 imgrules.mjs）
+  const sentReqs = [];
+  const runtime = createWorkerRuntime({
+    chromeApi: {
+      runtime: { getManifest: () => ({ version: '0.3.2' }), onInstalled: { addListener: () => {} }, onStartup: { addListener: () => {} }, onMessage: { addListener: () => {} } },
+      alarms: { get: (_n, cb) => cb && cb({}), create: () => {}, onAlarm: { addListener: () => {} } },
+      storage: {
+        local: {
+          get: async () => ({ hubBase: 'http://127.0.0.1:18780', workerId: 'w-m', workerToken: 'wk_m_12345678901234' }),
+          set: async () => {},
+        },
+        session: {
+          get: async () => ({ activeTaskByTab: { '21': { task_id: 21, lease_id: 'l-21', kind: 'seller_list', ref: 'seller-m', seller_id: 'seller-m', max_pages: 1 } } }),
+          set: async () => {},
+        },
+      },
+      tabs: { remove: async () => {}, sendMessage: async () => {}, onRemoved: { addListener: () => {} } },
+    },
+    fetchImpl: async (url, init) => {
+      sentReqs.push({ url, body: JSON.parse(init.body) });
+      return { ok: true, status: 200 };
+    },
+  });
+
+  await runtime.handleMessage(
+    {
+      type: 'PASSIVE_INGEST',
+      payload: {
+        action: 'list',
+        meta: { page: 1, nextPage: false },
+        items: [
+          {
+            item_id: 'bm-1',
+            seller_id: 'seller-m',
+            title: '测试接入 batch-mapper',
+            price: '¥59.9',
+            wantRaw: '1.2万+人想要',
+            browseRaw: '暂无',
+            status: 'on_sale',
+            images: [
+              'https://img.alicdn.com/imgextra/i1/22001/O1CN01aaa_!!22001-0-fleamarket.jpg_300x300.jpg',
+              'https://img.alicdn.com/tps/i4/TB1deco-tps-100-100.png',
+            ],
+          },
+        ],
+      },
+    },
+    { tab: { id: 21 } },
+  );
+
+  const ingestReq = sentReqs.find((r) => r.url.endsWith('/api/ingest/batch'));
+  assert.ok(ingestReq, 'sw.js 应调用 /api/ingest/batch');
+  assert.equal(ingestReq.body.source_origin, 'self_worker');
+  assert.equal(ingestReq.body.items.length, 1);
+  assert.equal(ingestReq.body.items[0].want_cnt, 12000);
+  assert.equal(ingestReq.body.items[0].approx_capped, true);
+  assert.strictEqual(ingestReq.body.items[0].browse_cnt, null);
+  assert.deepEqual(ingestReq.body.items[0].images, [
+    'https://img.alicdn.com/imgextra/i1/22001/O1CN01aaa_!!22001-0-fleamarket.jpg',
+  ]);
+});
+
+test('9. P1-1 & P1-5 回归：单页封板、多页达 max_pages 封板、多页第 2 页入库失败拒封板', async () => {
+  const BASE_TS = Date.UTC(2027, 0, 2, 10, 0, 0);
+
+  async function runScenario({ sellerId, maxPages, pages, failIngestOnPage = null }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xy-sw-sweep-'));
+    try {
+      const pool = createSellerPoolService({ dataDir: dir });
+      const snapStore = createSnapshotStore({ dataDir: path.join(dir, 'trends') });
+      pool.addStarSeller({ seller_id: sellerId, category: 'home_decor', nowMs: BASE_TS });
+
+      const queue = new TaskQueue({
+        dataDir: dir,
+        snapshotStore: snapStore,
+        sellerPool: pool,
+        sellerListMaxPages: maxPages,
+        quietWindow: { enabled: false },
+      });
+      await queue.registerWorker({ worker_id: 'w-sw', egress_id: 'eg-sw', token: 'wk_sw_token_0123456789' });
+
+      const mockGuard = {
+        checkPermit: async () => ({ allowed: true, lease_id: `lease_${sellerId}` }),
+        reportOutcome: async () => {},
+        getCooldownWindows: async () => [],
+      };
+
+      await queue.enqueueTask({
+        kind: 'seller_list',
+        ref: sellerId,
+        seller_id: sellerId,
+        max_pages: maxPages,
+        url: `https://www.goofish.com/personal?userId=${sellerId}`,
+        dueAtMs: BASE_TS,
+        nowMs: BASE_TS,
+      });
+      const leased = await queue.leaseNextTask({ worker_id: 'w-sw', guard: mockGuard, nowMs: BASE_TS });
+      assert.ok(leased);
+
+      const sessionStore = {
+        activeTaskByTab: {
+          '50': {
+            task_id: leased.task_id,
+            lease_id: leased.lease_id,
+            kind: leased.kind,
+            ref: leased.ref,
+            seller_id: leased.seller_id,
+            max_pages: leased.max_pages,
+            pages_captured: 0,
+            total_items: 0,
+            all_ingests_ok: true,
+            verifying: false,
+            lease_until: BASE_TS + 90_000,
+          },
+        },
+      };
+      const removedTabs = [];
+      const nextPageSignals = [];
+      const resultPayloads = [];
+      let ingestCallNo = 0;
+
+      const runtime = createWorkerRuntime({
+        chromeApi: {
+          runtime: { getManifest: () => ({ version: '0.3.2' }), onInstalled: { addListener: () => {} }, onStartup: { addListener: () => {} }, onMessage: { addListener: () => {} } },
+          alarms: { get: (_n, cb) => cb && cb({}), create: () => {}, onAlarm: { addListener: () => {} } },
+          storage: {
+            local: {
+              get: async () => ({ hubBase: 'http://127.0.0.1:18780', workerId: 'w-sw', workerToken: 'wk_sw_token_0123456789' }),
+              set: async () => {},
+            },
+            session: {
+              get: async () => ({ activeTaskByTab: sessionStore.activeTaskByTab }),
+              set: async (obj) => { sessionStore.activeTaskByTab = obj.activeTaskByTab; },
+            },
+          },
+          tabs: {
+            remove: async (id) => { removedTabs.push(id); },
+            sendMessage: async (id, msg) => { nextPageSignals.push({ id, msg }); },
+            onRemoved: { addListener: () => {} },
+          },
+        },
+        fetchImpl: async (url, init) => {
+          const body = JSON.parse(init.body);
+          if (url.endsWith('/api/ingest/batch')) {
+            ingestCallNo += 1;
+            if (failIngestOnPage !== null && ingestCallNo === failIngestOnPage) {
+              return { ok: false, status: 500 };
+            }
+            snapStore.appendBatch(body.items);
+            return { ok: true, status: 200 };
+          }
+          if (url.endsWith('/api/worker/result')) {
+            resultPayloads.push(body);
+            await queue.completeTask({
+              ...body,
+              guard: mockGuard,
+              sellerPool: pool,
+              nowMs: BASE_TS + 5000,
+            });
+            return { ok: true, status: 200 };
+          }
+          return { ok: true, status: 200 };
+        },
+        nowFn: () => BASE_TS + 1000,
+      });
+
+      for (const pg of pages) {
+        await runtime.handleMessage(
+          {
+            type: 'PASSIVE_INGEST',
+            payload: {
+              action: 'list',
+              meta: { page: pg.page, nextPage: pg.nextPage },
+              items: [
+                {
+                  item_id: `${sellerId}-p${pg.page}-1`,
+                  seller_id: sellerId,
+                  title: `商品页${pg.page}`,
+                  price: 39.9,
+                  wantCnt: 5,
+                  status: 'on_sale',
+                },
+              ],
+            },
+          },
+          { tab: { id: 50 } },
+        );
+      }
+
+      return {
+        seller: pool.getStarSeller(sellerId),
+        removedTabs,
+        nextPageSignals,
+        resultPayloads,
+        ingestCallNo,
+      };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 场景 1：单页明星店成功封板
+  const s1 = await runScenario({
+    sellerId: 'star-single',
+    maxPages: 3,
+    pages: [{ page: 1, nextPage: false }],
+  });
+  assert.equal(s1.ingestCallNo, 1);
+  assert.equal(s1.nextPageSignals.length, 0);
+  assert.deepEqual(s1.removedTabs, [50]);
+  assert.equal(s1.resultPayloads.length, 1);
+  assert.equal(s1.resultPayloads[0].ok, true);
+  assert.equal(s1.resultPayloads[0].sweep_complete, true);
+  assert.ok(s1.seller.baseline_seeded_at !== null, '单页明星店入库成功后应封板');
+
+  // 场景 2：多页明星店达到 max_pages=3 且每页入库成功正常封板
+  const s2 = await runScenario({
+    sellerId: 'star-multi-ok',
+    maxPages: 3,
+    pages: [
+      { page: 1, nextPage: true },
+      { page: 2, nextPage: true },
+      { page: 3, nextPage: true },
+    ],
+  });
+  assert.equal(s2.ingestCallNo, 3);
+  assert.equal(s2.nextPageSignals.length, 2); // 第 1、2 页后触发受控翻页，第 3 页达上限收尾
+  assert.deepEqual(s2.removedTabs, [50]);
+  assert.equal(s2.resultPayloads.length, 1);
+  assert.equal(s2.resultPayloads[0].ok, true);
+  assert.equal(s2.resultPayloads[0].sweep_complete, true);
+  assert.ok(s2.seller.baseline_seeded_at !== null, '多页明星店达 max_pages 且每页入库成功应封板');
+
+  // 场景 3：多页中途第 2 页入库失败 -> 立即终止并拒绝封板（Fail-Closed）
+  const s3 = await runScenario({
+    sellerId: 'star-multi-fail',
+    maxPages: 3,
+    pages: [
+      { page: 1, nextPage: true },
+      { page: 2, nextPage: true },
+    ],
+    failIngestOnPage: 2,
+  });
+  assert.equal(s3.ingestCallNo, 2);
+  assert.equal(s3.nextPageSignals.length, 1);
+  assert.deepEqual(s3.removedTabs, [50]);
+  assert.equal(s3.resultPayloads.length, 1);
+  assert.equal(s3.resultPayloads[0].ok, false);
+  assert.equal(s3.resultPayloads[0].error, 'ingest_batch_failed');
+  assert.equal(s3.resultPayloads[0].sweep_complete, false);
+  assert.strictEqual(s3.seller.baseline_seeded_at, null, '第 2 页入库失败必须保持 baseline_seeded_at=null');
+});
+
+test('10. MV3 ESM 回归：默认 fetchImpl 通过包装调用 globalThis.fetch，严格校验 receiver 不抛 Illegal invocation', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const lastErrors = [];
+
+  globalThis.fetch = function strictFetch(url, init) {
+    if (this !== globalThis) {
+      throw new TypeError("Failed to execute 'fetch' on 'WorkerGlobalScope': Illegal invocation");
+    }
+    calls.push({ url: String(url), method: init?.method || 'GET' });
+    if (String(url).includes('/api/worker/task')) {
+      return Promise.resolve({ ok: false, status: 204 });
+    }
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, accepted: 1, deduped: 0 }),
+    });
+  };
+
+  try {
+    const sessionStore = {
+      activeTaskByTab: {
+        '77': {
+          task_id: 77,
+          lease_id: 'l-77',
+          kind: 'seller_list',
+          ref: 'seller-strict',
+          seller_id: 'seller-strict',
+          max_pages: 1,
+          pages_captured: 0,
+          total_items: 0,
+          all_ingests_ok: true,
+          verifying: false,
+          lease_until: Date.now() + 90_000,
+        },
+      },
+    };
+
+    // 不传 fetchImpl，强制验证默认 defaultFetch 包装路径
+    const runtime = createWorkerRuntime({
+      chromeApi: {
+        runtime: {
+          getManifest: () => ({ version: '0.3.2' }),
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: () => {} },
+        },
+        alarms: { get: (_n, cb) => cb && cb({}), create: () => {}, onAlarm: { addListener: () => {} } },
+        storage: {
+          local: {
+            get: async () => ({
+              hubBase: 'http://127.0.0.1:18780',
+              workerId: 'w-strict',
+              workerToken: 'wk_strict_token_012345',
+            }),
+            set: async (obj) => {
+              if (obj?.lastWorkerError) lastErrors.push(obj.lastWorkerError);
+            },
+          },
+          session: {
+            get: async () => ({ activeTaskByTab: sessionStore.activeTaskByTab }),
+            set: async (obj) => {
+              sessionStore.activeTaskByTab = obj.activeTaskByTab;
+            },
+          },
+        },
+        tabs: { remove: async () => {}, sendMessage: async () => {}, onRemoved: { addListener: () => {} } },
+      },
+    });
+
+    await runtime.handleMessage(
+      {
+        type: 'PASSIVE_INGEST',
+        payload: {
+          action: 'list',
+          meta: { page: 1, nextPage: false },
+          items: [
+            {
+              item_id: 'strict-item-1',
+              seller_id: 'seller-strict',
+              title: '严格绑定校验商品',
+              price: 29.9,
+              wantCnt: 3,
+              status: 'on_sale',
+            },
+          ],
+        },
+      },
+      { tab: { id: 77 } },
+    );
+    await runtime.pollHub();
+
+    assert.deepEqual(lastErrors, []);
+    assert.ok(calls.some((c) => c.url.endsWith('/api/ingest/batch')));
+    assert.ok(calls.some((c) => c.url.endsWith('/api/worker/result')));
+    assert.ok(calls.some((c) => c.url.endsWith('/api/worker/hello')));
+    assert.ok(calls.some((c) => c.url.includes('/api/worker/task')));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('11. 过滤空批护栏：原始数组非空但全部被 batch-mapper 过滤后 total_items === 0，拒绝封板', async () => {
+  const BASE_TS = Date.UTC(2027, 0, 2, 11, 0, 0);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xy-sw-filtered-empty-'));
+  try {
+    const pool = createSellerPoolService({ dataDir: dir });
+    const snapStore = createSnapshotStore({ dataDir: path.join(dir, 'trends') });
+    pool.addStarSeller({ seller_id: 'star-filtered', category: 'home_decor', nowMs: BASE_TS });
+
+    const queue = new TaskQueue({
+      dataDir: dir,
+      snapshotStore: snapStore,
+      sellerPool: pool,
+      sellerListMaxPages: 3,
+      quietWindow: { enabled: false },
+    });
+    await queue.registerWorker({ worker_id: 'w-flt', egress_id: 'eg-flt', token: 'wk_flt_token_0123456789' });
+
+    const mockGuard = {
+      checkPermit: async () => ({ allowed: true, lease_id: 'lease_filtered' }),
+      reportOutcome: async () => {},
+      getCooldownWindows: async () => [],
+    };
+
+    await queue.enqueueTask({
+      kind: 'seller_list',
+      ref: 'star-filtered',
+      seller_id: 'star-filtered',
+      max_pages: 3,
+      url: 'https://www.goofish.com/personal?userId=star-filtered',
+      dueAtMs: BASE_TS,
+      nowMs: BASE_TS,
+    });
+    const leased = await queue.leaseNextTask({ worker_id: 'w-flt', guard: mockGuard, nowMs: BASE_TS });
+    assert.ok(leased);
+
+    const sessionStore = {
+      activeTaskByTab: {
+        '88': {
+          task_id: leased.task_id,
+          lease_id: leased.lease_id,
+          kind: leased.kind,
+          ref: leased.ref,
+          seller_id: leased.seller_id,
+          max_pages: leased.max_pages,
+          pages_captured: 0,
+          total_items: 0,
+          all_ingests_ok: true,
+          verifying: false,
+          lease_until: BASE_TS + 90_000,
+        },
+      },
+    };
+    const resultPayloads = [];
+    let ingestCalls = 0;
+
+    const runtime = createWorkerRuntime({
+      chromeApi: {
+        runtime: {
+          getManifest: () => ({ version: '0.3.2' }),
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: () => {} },
+        },
+        alarms: { get: (_n, cb) => cb && cb({}), create: () => {}, onAlarm: { addListener: () => {} } },
+        storage: {
+          local: {
+            get: async () => ({
+              hubBase: 'http://127.0.0.1:18780',
+              workerId: 'w-flt',
+              workerToken: 'wk_flt_token_0123456789',
+            }),
+            set: async () => {},
+          },
+          session: {
+            get: async () => ({ activeTaskByTab: sessionStore.activeTaskByTab }),
+            set: async (obj) => {
+              sessionStore.activeTaskByTab = obj.activeTaskByTab;
+            },
+          },
+        },
+        tabs: { remove: async () => {}, sendMessage: async () => {}, onRemoved: { addListener: () => {} } },
+      },
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        if (url.endsWith('/api/ingest/batch')) {
+          ingestCalls += 1;
+          return { ok: true, status: 200 };
+        }
+        if (url.endsWith('/api/worker/result')) {
+          resultPayloads.push(body);
+          await queue.completeTask({
+            ...body,
+            guard: mockGuard,
+            sellerPool: pool,
+            nowMs: BASE_TS + 5000,
+          });
+          return { ok: true, status: 200 };
+        }
+        return { ok: true, status: 200 };
+      },
+      nowFn: () => BASE_TS + 1000,
+    });
+
+    // 原始数组非空，但所有条目的 item_id 均为非法空白字符串，经 batch-mapper 全部过滤
+    await runtime.handleMessage(
+      {
+        type: 'PASSIVE_INGEST',
+        payload: {
+          action: 'list',
+          meta: { page: 1, nextPage: false },
+          items: [
+            { item_id: '   ', seller_id: 'star-filtered', title: '脏数据空白ID', price: 39.9, wantCnt: 5 },
+          ],
+        },
+      },
+      { tab: { id: 88 } },
+    );
+
+    assert.equal(ingestCalls, 0);
+    assert.equal(resultPayloads.length, 1);
+    assert.equal(resultPayloads[0].ok, true);
+    assert.equal(resultPayloads[0].sweep_complete, false);
+    assert.equal(resultPayloads[0].empty_page, true);
+    assert.strictEqual(
+      pool.getStarSeller('star-filtered').baseline_seeded_at,
+      null,
+      '全部条目被 batch-mapper 过滤时 total_items === 0，必须拒绝封板',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

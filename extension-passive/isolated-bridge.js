@@ -37,14 +37,24 @@
     if (itemId === "" || itemId.length > 64) {
       return null;
     }
-    return {
+    var clean = {
       item_id: itemId,
       title: typeof raw.title === "string" ? raw.title.slice(0, 80) : "",
       price: toOptionalNumber(raw.price),
-      wantCnt: toOptionalNumber(raw.wantCnt),
-      browseCnt: toOptionalNumber(raw.browseCnt),
-      status: typeof raw.status === "string" && raw.status !== "" ? raw.status.slice(0, 32) : "on_sale"
+      wantCnt: toOptionalNumber(raw.wantCnt !== undefined ? raw.wantCnt : raw.want_cnt),
+      browseCnt: toOptionalNumber(raw.browseCnt !== undefined ? raw.browseCnt : raw.browse_cnt),
+      status: typeof raw.status === "string" && raw.status.trim() !== "" ? raw.status.trim().slice(0, 32) : "unknown"
     };
+    if (typeof raw.seller_id === "string") {
+      var sid = raw.seller_id.trim();
+      if (sid !== "" && sid.length <= 128) {
+        clean.seller_id = sid;
+      }
+    }
+    if (raw.approx_capped === true) {
+      clean.approx_capped = true;
+    }
+    return clean;
   }
 
   function handleMessage(event) {

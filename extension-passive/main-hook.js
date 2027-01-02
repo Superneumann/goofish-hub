@@ -46,6 +46,73 @@
     return null;
   }
 
+  // 纯 JS 计数解析（支持 999+人想要 / 1.2万人想要 / 纯数字；解析失败必须返回 null，严禁填 0）
+  function parseCountValue(raw) {
+    if (typeof raw === "number" && isFinite(raw) && raw >= 0) {
+      return { value: Math.trunc(raw), approx_capped: false };
+    }
+    if (typeof raw === "string") {
+      var trimmed = raw.trim();
+      if (trimmed === "") {
+        return { value: null, approx_capped: false };
+      }
+      var m = trimmed.match(/([\d,]+(?:\.\d+)?)\s*(万)?\s*([+＋])?/);
+      if (!m) {
+        return { value: null, approx_capped: false };
+      }
+      var num = Number(m[1].replace(/,/g, ""));
+      if (!isFinite(num) || num < 0) {
+        return { value: null, approx_capped: false };
+      }
+      var hasWan = Boolean(m[2]);
+      var hasPlus = Boolean(m[3]);
+      return {
+        value: hasWan ? Math.round(num * 10000) : Math.round(num),
+        approx_capped: hasWan || hasPlus
+      };
+    }
+    return { value: null, approx_capped: false };
+  }
+
+  function extractSellerId(raw) {
+    var cand =
+      raw.seller_id !== undefined
+        ? raw.seller_id
+        : raw.sellerId !== undefined
+          ? raw.sellerId
+          : raw.userId !== undefined
+            ? raw.userId
+            : raw.clickParam && raw.clickParam.args && raw.clickParam.args.seller_id !== undefined
+              ? raw.clickParam.args.seller_id
+              : null;
+    if (typeof cand === "number" && isFinite(cand)) {
+      cand = String(Math.trunc(cand));
+    }
+    if (typeof cand === "string") {
+      var trimmed = cand.trim();
+      if (trimmed !== "" && trimmed.length <= 128) {
+        return trimmed;
+      }
+    }
+    var pic = raw.picUrl || (raw.picInfo && raw.picInfo.picUrl) || "";
+    if (typeof pic === "string" && pic !== "") {
+      var picMatch = pic.match(/\/uploaded\/i\d+\/(\d{8,16})\//i);
+      if (picMatch) {
+        return picMatch[1];
+      }
+    }
+    try {
+      var href = window && window.location && typeof window.location.href === "string" ? window.location.href : "";
+      var urlMatch = href.match(/[?&](?:userId|sellerId)=(\d+)/i);
+      if (urlMatch) {
+        return urlMatch[1];
+      }
+    } catch (error) {
+      // ignore
+    }
+    return null;
+  }
+
   function toText(value) {
     if (typeof value === "string") {
       return value.length > 120 ? value.slice(0, 120) : value;
@@ -73,6 +140,29 @@
     return false;
   }
 
+  function extractStatus(raw) {
+    var statusStr =
+      typeof raw.status === "string"
+        ? raw.status
+        : typeof raw.itemStatusStr === "string"
+          ? raw.itemStatusStr
+          : "";
+    if (statusStr !== "") {
+      var s = statusStr.trim().toLowerCase();
+      if (s === "onsale" || s === "on_sale" || s === "在线" || s === "在售") return "onsale";
+      if (s === "sold" || s === "已售" || s === "已卖出") return "sold";
+      if (s === "off" || s === "delisted" || s === "offline" || s === "deleted" || s === "已下架" || s === "失效") {
+        return "off";
+      }
+    }
+    if (typeof raw.itemStatus === "number" && isFinite(raw.itemStatus)) {
+      if (raw.itemStatus === 0) return "onsale";
+      if (raw.itemStatus === 1) return "sold";
+      return "off";
+    }
+    return "unknown";
+  }
+
   function normalizeItem(raw) {
     if (!isLikelyItem(raw)) {
       return null;
@@ -93,14 +183,24 @@
     var rawWant = raw.wantCnt !== undefined ? raw.wantCnt : raw.want_count !== undefined ? raw.want_count : raw.wantNum;
     var rawBrowse =
       raw.browseCnt !== undefined ? raw.browseCnt : raw.browse_count !== undefined ? raw.browse_count : raw.browseNum;
-    return {
+    var wantParsed = parseCountValue(rawWant);
+    var browseParsed = parseCountValue(rawBrowse);
+    var sellerId = extractSellerId(raw);
+    var normalized = {
       item_id: itemId,
       title: toText(rawTitle),
       price: toNumber(rawPrice),
-      wantCnt: toNumber(rawWant),
-      browseCnt: toNumber(rawBrowse),
-      status: "on_sale"
+      wantCnt: wantParsed.value,
+      browseCnt: browseParsed.value,
+      status: extractStatus(raw)
     };
+    if (sellerId !== null) {
+      normalized.seller_id = sellerId;
+    }
+    if (wantParsed.approx_capped || browseParsed.approx_capped || raw.approx_capped === true) {
+      normalized.approx_capped = true;
+    }
+    return normalized;
   }
 
   function collectItems(root) {

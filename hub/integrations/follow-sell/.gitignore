@@ -1,0 +1,6 @@
+# Local config & runtime state (never commit credentials or local cursors)
+config.local.json
+pushed-items.json
+synced-sellers.json
+cursor.json
+*.tmp

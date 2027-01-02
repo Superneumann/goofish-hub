@@ -17,18 +17,22 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   DETAIL_SOURCE_KIND,
-  VALID_SOURCE_KINDS,
-  VALID_SOURCE_ORIGINS,
   normalizeSnapshotStatus,
 } from "./ingest-contract.mjs";
+import {
+  DEFAULT_DEDUPE_WINDOW_MS,
+  FORBIDDEN_KEYS,
+  SNAPSHOT_BACKEND_SYMBOL,
+  computeNextDedupeState,
+  isFiniteNum,
+  shouldDedupe,
+  toCanonicalRecord,
+  toPublicDedupeState,
+  toPublicSeriesPoint,
+} from "./snapshot-store-common.mjs";
+import { createSqliteSnapshotStore } from "./snapshot-store-sqlite.mjs";
 
-const DEFAULT_DEDUPE_WINDOW_MS = 30 * 60 * 1000;
 const SNAPSHOT_FILE_RE = /^snapshots-(\d{4}-\d{2})\.ndjson$/;
-const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function isFiniteNum(v) {
-  return typeof v === "number" && Number.isFinite(v);
-}
 
 function utcMonthStr(tsMs) {
   return new Date(tsMs).toISOString().slice(0, 7);
@@ -67,144 +71,7 @@ function writeFileAtomicSync(targetPath, content) {
   }
 }
 
-function inferSourceKind(raw) {
-  if (typeof raw.source_kind === "string" && VALID_SOURCE_KINDS.has(raw.source_kind)) {
-    return raw.source_kind;
-  }
-  const action = String(raw.action || "").toLowerCase();
-  if (action === "detail") return "item_detail";
-  if (action === "search") return "search_radar";
-  const src = String(raw.source || "").toLowerCase();
-  if (src === "ext_passive") return "passive_browse";
-  return "seller_list";
-}
-
-function inferSourceOrigin(raw) {
-  if (typeof raw.source_origin === "string" && VALID_SOURCE_ORIGINS.has(raw.source_origin)) {
-    return raw.source_origin;
-  }
-  const src = String(raw.source || "").toLowerCase();
-  if (src === "ext_passive") return "self_passive";
-  if (src === "ext_worker") return "self_worker";
-  return "external_other";
-}
-
-function toCanonicalRecord(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const itemId = typeof raw.item_id === "string" ? raw.item_id.trim() : "";
-  if (!itemId || FORBIDDEN_KEYS.has(itemId)) return null;
-
-  const capturedAt = isFiniteNum(raw.captured_at)
-    ? Math.trunc(raw.captured_at)
-    : isFiniteNum(raw.ts)
-      ? Math.trunc(raw.ts)
-      : null;
-  if (capturedAt === null) return null;
-
-  const price = isFiniteNum(raw.price) ? raw.price : null;
-  const wantCnt = isFiniteNum(raw.want_cnt)
-    ? Math.trunc(raw.want_cnt)
-    : isFiniteNum(raw.wantCnt)
-      ? Math.trunc(raw.wantCnt)
-      : null;
-  const browseCnt = isFiniteNum(raw.browse_cnt)
-    ? Math.trunc(raw.browse_cnt)
-    : isFiniteNum(raw.browseCnt)
-      ? Math.trunc(raw.browseCnt)
-      : null;
-
-  const sourceKind = inferSourceKind(raw);
-  const sourceOrigin = inferSourceOrigin(raw);
-  const rawSellerId =
-    typeof raw.seller_id === "string" && raw.seller_id.trim() !== ""
-      ? raw.seller_id.trim()
-      : null;
-  const sellerId = rawSellerId && !FORBIDDEN_KEYS.has(rawSellerId) ? rawSellerId : null;
-  const keyword =
-    typeof raw.keyword === "string" && raw.keyword.trim() !== "" ? raw.keyword.trim() : null;
-  const title = typeof raw.title === "string" ? raw.title.slice(0, 200) : "";
-  const status = normalizeSnapshotStatus(raw.status);
-  const approxCapped = Boolean(raw.approx_capped);
-
-  const record = {
-    item_id: itemId,
-    captured_at: capturedAt,
-    ts: capturedAt,
-    price,
-    want_cnt: wantCnt,
-    wantCnt,
-    browse_cnt: browseCnt,
-    browseCnt,
-    approx_capped: approxCapped,
-    source_kind: sourceKind,
-    source_origin: sourceOrigin,
-    seller_id: sellerId,
-    keyword,
-    title,
-    status,
-  };
-
-  if (Array.isArray(raw.images)) {
-    record.images = raw.images.filter((u) => typeof u === "string" && u.trim() !== "");
-  }
-  if (typeof raw.cover_dhash === "string" && raw.cover_dhash.trim() !== "") {
-    record.cover_dhash = raw.cover_dhash.trim();
-  }
-  if (typeof raw.wantRaw === "string") {
-    record.wantRaw = raw.wantRaw.slice(0, 64);
-  }
-  if (typeof raw.source === "string" && raw.source.trim() !== "") {
-    record.source = raw.source.slice(0, 64);
-  }
-  if (typeof raw.egress_id === "string" && raw.egress_id.trim() !== "") {
-    record.egress_id = raw.egress_id.slice(0, 64);
-  }
-  if (typeof raw.action === "string" && raw.action.trim() !== "") {
-    record.action = raw.action.slice(0, 32);
-  }
-  if (isFiniteNum(raw.publish_or_polish_ts)) {
-    record.publish_or_polish_ts = raw.publish_or_polish_ts;
-  }
-  if (typeof raw.rawStatus === "string" && raw.rawStatus.trim() !== "") {
-    record.rawStatus = raw.rawStatus.slice(0, 32);
-  }
-
-  return record;
-}
-
-function toPublicDedupeState(state) {
-  if (!state) return null;
-  return {
-    first_seen_at: state.first_seen_at,
-    last_list_at: state.last_list_at,
-    last_detail_at: state.last_detail_at,
-    last_status: state.last_status,
-    last_price: state.last_price,
-    approx_capped: Boolean(state.approx_capped),
-  };
-}
-
-function toPublicSeriesPoint(rec) {
-  const out = {
-    item_id: rec.item_id,
-    captured_at: rec.captured_at,
-    price: rec.price,
-    want_cnt: rec.want_cnt,
-    browse_cnt: rec.browse_cnt,
-    approx_capped: Boolean(rec.approx_capped),
-    source_kind: rec.source_kind,
-    source_origin: rec.source_origin,
-    seller_id: rec.seller_id,
-    keyword: rec.keyword,
-    title: rec.title,
-    status: rec.status,
-  };
-  if (rec.images !== undefined) out.images = [...rec.images];
-  if (rec.cover_dhash !== undefined) out.cover_dhash = rec.cover_dhash;
-  return out;
-}
-
-export function createSnapshotStore({
+export function createFileSnapshotStore({
   dataDir = path.resolve("data/hub/trends"),
   dedupeWindowMs = DEFAULT_DEDUPE_WINDOW_MS,
 } = {}) {
@@ -234,87 +101,11 @@ export function createSnapshotStore({
 
   function updateDedupeStateInMemory(rec) {
     const itemId = rec.item_id;
-    const isDetail = rec.source_kind === DETAIL_SOURCE_KIND;
-    const prev = dedupeStates.get(itemId);
-
-    if (!prev) {
-      const next = {
-        first_seen_at: rec.captured_at,
-        last_list_at: isDetail ? null : rec.captured_at,
-        last_detail_at: isDetail ? rec.captured_at : null,
-        last_seller_list_at: rec.source_kind === "seller_list" ? rec.captured_at : null,
-        last_status: rec.status,
-        last_price: rec.price,
-        approx_capped: Boolean(rec.approx_capped),
-        seller_id: rec.seller_id,
-        title: rec.title,
-      };
-      dedupeStates.set(itemId, next);
-      if (rec.seller_id) linkSellerItem(rec.seller_id, itemId);
-      return next;
-    }
-
-    const prevLatestTs = Math.max(
-      prev.last_list_at ?? -Infinity,
-      prev.last_detail_at ?? -Infinity,
-    );
-    const isForwardOrSame = rec.captured_at >= prevLatestTs;
-
-    if (rec.captured_at < prev.first_seen_at) {
-      prev.first_seen_at = rec.captured_at;
-    }
-    if (isDetail) {
-      if (prev.last_detail_at === null || rec.captured_at > prev.last_detail_at) {
-        prev.last_detail_at = rec.captured_at;
-      }
-    } else {
-      if (prev.last_list_at === null || rec.captured_at > prev.last_list_at) {
-        prev.last_list_at = rec.captured_at;
-      }
-      if (
-        rec.source_kind === "seller_list" &&
-        (prev.last_seller_list_at === null || rec.captured_at > prev.last_seller_list_at)
-      ) {
-        prev.last_seller_list_at = rec.captured_at;
-      }
-    }
-
-    // 防 unknown 降级覆盖：仅非 unknown 可更新/补全 last_status
-    if (rec.status !== "unknown") {
-      if (isForwardOrSame || prev.last_status == null || prev.last_status === "unknown") {
-        prev.last_status = rec.status;
-      }
-    } else if (prev.last_status == null) {
-      prev.last_status = "unknown";
-    }
-
-    // 防 null 降级覆盖：仅非 null price 可更新/补全 last_price
-    if (rec.price !== null) {
-      if (isForwardOrSame || prev.last_price === null) {
-        prev.last_price = rec.price;
-      }
-    }
-
-    // approx_capped 状态更新（避免纯状态空计数字段误清封顶标记）
-    if (isForwardOrSame) {
-      if (rec.approx_capped) {
-        prev.approx_capped = true;
-      } else if (rec.want_cnt !== null || rec.browse_cnt !== null) {
-        prev.approx_capped = false;
-      }
-    } else if (rec.approx_capped && !prev.approx_capped && prevLatestTs === -Infinity) {
-      prev.approx_capped = true;
-    }
-
-    if (rec.seller_id) {
-      prev.seller_id = rec.seller_id;
-      linkSellerItem(rec.seller_id, itemId);
-    }
-    if (rec.title && (isForwardOrSame || !prev.title)) {
-      prev.title = rec.title;
-    }
-
-    return prev;
+    const prev = dedupeStates.get(itemId) || null;
+    const next = computeNextDedupeState(prev, rec);
+    dedupeStates.set(itemId, next);
+    if (rec.seller_id) linkSellerItem(rec.seller_id, itemId);
+    return next;
   }
 
   function insertSeriesRecord(rec) {
@@ -455,57 +246,6 @@ export function createSnapshotStore({
   hydrateFromDisk();
 
   /**
-   * 判断单条记录在 30 分钟分层去重规则下是否应跳过
-   */
-  function shouldDedupe(prev, rec, windowMs) {
-    if (!prev) return false;
-
-    // 1. 有效状态变动穿透：仅当 record.status !== "unknown" 且 prev.last_status 非空非 "unknown" 且二者不同
-    const hasKnownPrevStatus =
-      prev.last_status != null && prev.last_status !== "unknown";
-    const hasStatusChange =
-      rec.status !== "unknown" &&
-      hasKnownPrevStatus &&
-      rec.status !== prev.last_status;
-
-    // 2. 有效价格变动穿透：仅当 record.price !== null 且 prev.last_price !== null 且二者不同
-    const hasPriceChange =
-      rec.price !== null &&
-      prev.last_price !== null &&
-      rec.price !== prev.last_price;
-
-    if (hasStatusChange || hasPriceChange) {
-      return false;
-    }
-
-    const isDetail = rec.source_kind === DETAIL_SOURCE_KIND;
-    if (isDetail) {
-      // 列表快照（last_list_at）绝不阻断 item_detail 写入
-      if (
-        prev.last_detail_at !== null &&
-        rec.captured_at >= prev.last_detail_at &&
-        rec.captured_at - prev.last_detail_at < windowMs
-      ) {
-        return true;
-      }
-      return false;
-    }
-
-    // 列表类（passive_browse | seller_list | search_radar）：
-    // 30 分钟内已有同级列表或更新鲜的 item_detail 且无有效状态/价格变动则跳过
-    const withinDetail =
-      prev.last_detail_at !== null &&
-      rec.captured_at >= prev.last_detail_at &&
-      rec.captured_at - prev.last_detail_at < windowMs;
-    const withinList =
-      prev.last_list_at !== null &&
-      rec.captured_at >= prev.last_list_at &&
-      rec.captured_at - prev.last_list_at < windowMs;
-
-    return withinDetail || withinList;
-  }
-
-  /**
    * 1. appendBatch(records, options)
    * - 内部按 captured_at 升序稳定排序，逐条校验并实时更新内存去重态（防同批绕过 30 分钟去重）
    * - 仅将通过去重或穿透的记录写入月度 NDJSON 并原子持久化状态索引
@@ -616,12 +356,28 @@ export function createSnapshotStore({
       const series = seriesByItem.get(itemId) || [];
       let latest = null;
       let lastSellerListAt = null;
+      let latestCoverDhash = null;
+      let latestKeyword = null;
+      const sourceOrigins = new Set();
+      const sourceKinds = new Set();
       for (let i = series.length - 1; i >= 0; i -= 1) {
         const rec = series[i];
         if (rec.captured_at < since) break;
         if (!latest) latest = rec;
         if (rec.source_kind === "seller_list" && lastSellerListAt === null) {
           lastSellerListAt = rec.captured_at;
+        }
+        if (latestCoverDhash === null && typeof rec.cover_dhash === "string" && rec.cover_dhash !== "") {
+          latestCoverDhash = rec.cover_dhash;
+        }
+        if (latestKeyword === null && typeof rec.keyword === "string" && rec.keyword !== "") {
+          latestKeyword = rec.keyword;
+        }
+        if (typeof rec.source_origin === "string" && rec.source_origin !== "") {
+          sourceOrigins.add(rec.source_origin);
+        }
+        if (typeof rec.source_kind === "string" && rec.source_kind !== "") {
+          sourceKinds.add(rec.source_kind);
         }
       }
       if (!latest) continue;
@@ -640,6 +396,12 @@ export function createSnapshotStore({
         browse_cnt: latest.browse_cnt,
         approx_capped: state ? Boolean(state.approx_capped) : Boolean(latest.approx_capped),
         title: latest.title || (state ? state.title : ""),
+        source_origin: latest.source_origin || null,
+        source_kind: latest.source_kind || null,
+        source_origins: Array.from(sourceOrigins),
+        source_kinds: Array.from(sourceKinds),
+        keyword: latestKeyword,
+        cover_dhash: latestCoverDhash,
       });
     }
 
@@ -716,12 +478,37 @@ export function createSnapshotStore({
     return { pruned, remaining };
   }
 
-  // 严格仅暴露冻结的 5 个查询与写入方法（绝不暴露 loadAll / saveAll）
-  return {
+  function close() {
+    // 文件版每次写入已原子同步落盘，close() 保持幂等无操作以对齐生命周期契约
+  }
+
+  // 严格仅暴露冻结的 5 个查询与写入方法 + 幂等 close()（绝不暴露 loadAll / saveAll）
+  const api = {
     appendBatch,
     getDedupeState,
     getItemSeries,
     getSellerItems,
     pruneBefore,
+    close,
   };
+  Object.defineProperty(api, SNAPSHOT_BACKEND_SYMBOL, {
+    value: "file",
+    enumerable: false,
+  });
+  return api;
+}
+
+/**
+ * SnapshotStore 统一装配工厂：支持 backend="file" | "sqlite" 无缝切换
+ */
+export function createSnapshotStore(options = {}) {
+  const rawBackend = options?.backend ?? "file";
+  const backend = typeof rawBackend === "string" ? rawBackend.trim().toLowerCase() : "";
+  if (backend === "file") {
+    return createFileSnapshotStore(options);
+  }
+  if (backend === "sqlite") {
+    return createSqliteSnapshotStore(options);
+  }
+  throw new Error(`INVALID_CONFIG: 不支持的 SnapshotStore backend "${rawBackend}"（仅允许 file 或 sqlite）`);
 }

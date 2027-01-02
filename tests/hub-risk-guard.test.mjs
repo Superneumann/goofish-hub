@@ -148,7 +148,7 @@ test("正常路径：探活、permit、配额累计与被动快照落盘脱敏",
   const listening = await hub.start();
   t.after(() => hub.stop());
 
-  const response = await fetch(`http://127.0.0.1:${listening.port}/api/v1/ingest/passive`, {
+  const response = await fetch(`http://127.0.0.1:${listening.port}/api/ingest/passive`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -262,7 +262,7 @@ test("对抗边界 2：fail-closed、IP 重合与掩码脱敏", async () => {
 
 test("对抗边界 2：ingest 鉴权缺省拒绝、错 Token 401、正确 Token 200，写接口无 Bearer 401", async (t) => {
   const noTokenServer = await startGuardServer(t, { ingestToken: "" });
-  const missingResponse = await fetch(`${noTokenServer.baseUrl}/api/v1/ingest/passive`, {
+  const missingResponse = await fetch(`${noTokenServer.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ items: [] }),
@@ -270,14 +270,14 @@ test("对抗边界 2：ingest 鉴权缺省拒绝、错 Token 401、正确 Token 
   assert.equal(missingResponse.status, 503);
 
   const server = await startGuardServer(t, { ingestToken: "ingest-secret" });
-  const wrongResponse = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+  const wrongResponse = await fetch(`${server.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-hub-ingest-token": "wrong-secret" },
     body: JSON.stringify({ items: [] }),
   });
   assert.equal(wrongResponse.status, 401);
 
-  const okResponse = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+  const okResponse = await fetch(`${server.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-hub-ingest-token": "ingest-secret" },
     body: JSON.stringify({ items: [] }),
@@ -298,7 +298,7 @@ test("对抗边界 2：ingest 鉴权缺省拒绝、错 Token 401、正确 Token 
   });
   assert.equal(killResponse.status, 401);
 
-  const extOriginResponse = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+  const extOriginResponse = await fetch(`${server.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -309,7 +309,7 @@ test("对抗边界 2：ingest 鉴权缺省拒绝、错 Token 401、正确 Token 
   });
   assert.equal(extOriginResponse.status, 200);
 
-  const evilOriginResponse = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+  const evilOriginResponse = await fetch(`${server.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -592,7 +592,7 @@ test("P2 与回归缺口：kill-switch、list/day 配额、null 数值、非法 
   });
   assert.equal(badUri.status, 400);
 
-  const e2eRisk = await fetch(`${server.baseUrl}/api/v1/ingest/passive`, {
+  const e2eRisk = await fetch(`${server.baseUrl}/api/ingest/passive`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-hub-ingest-token": "ingest-secret" },
     body: JSON.stringify({

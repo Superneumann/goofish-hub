@@ -56,6 +56,30 @@ function readInteger(env, keys, fallback, { min = Number.MIN_SAFE_INTEGER, max =
   return fallback;
 }
 
+function readNumber(env, keys, fallback, { min = -Infinity, max = Infinity } = {}) {
+  const value = readString(env, keys, null);
+  if (value === null) {
+    return fallback;
+  }
+  const parsed = Number(value);
+  if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+    return parsed;
+  }
+  return fallback;
+}
+
+function readCsvList(env, keys, fallback = null) {
+  const value = readString(env, keys, null);
+  if (value === null) {
+    return fallback;
+  }
+  const parts = value
+    .split(/[,，\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts : fallback;
+}
+
 function resolveLoopbackBaseUrl(candidate, fallback, label) {
   const raw = typeof candidate === "string" && candidate.trim() !== "" ? candidate.trim() : fallback;
   let parsed;
@@ -74,6 +98,17 @@ function resolveLoopbackBaseUrl(candidate, fallback, label) {
   return parsed.origin;
 }
 
+function resolveStorageBackend(candidate) {
+  const normalized = typeof candidate === "string" ? candidate.trim().toLowerCase() : "";
+  if (normalized === "" || normalized === "file") {
+    return "file";
+  }
+  if (normalized === "sqlite") {
+    return "sqlite";
+  }
+  throw new Error(`INVALID_CONFIG: storage.backend 仅允许 file 或 sqlite（当前值: ${candidate}）`);
+}
+
 function resolvePort(candidate) {
   if (typeof candidate === "string" && candidate.trim() !== "") {
     const parsed = Number(candidate.trim());
@@ -90,6 +125,13 @@ function resolvePort(candidate) {
 export function loadHubConfig(env = process.env) {
   const source = env && typeof env === "object" ? env : {};
 
+  const dataDir = path.resolve(readString(source, ["XIANYU_HUB_DATA_DIR", "HUB_DATA_DIR"], "data/hub"));
+  const storageBackend = resolveStorageBackend(
+    readString(source, ["XY_STORAGE_BACKEND", "XIANYU_STORAGE_BACKEND"], "file"),
+  );
+  const rawSqlitePath = readString(source, ["XY_STORAGE_SQLITE_PATH", "XIANYU_STORAGE_SQLITE_PATH"], "");
+  const sqlitePath = rawSqlitePath ? path.resolve(rawSqlitePath) : path.join(dataDir, "snapshots.sqlite");
+
   const llmBaseUrl = readString(source, ["XY_LLM_BASE_URL", "XIANYU_LLM_BASE_URL"], "");
   const llmApiKey = readString(source, ["XY_LLM_API_KEY", "XIANYU_LLM_API_KEY"], "");
   const solverBaseUrl = resolveLoopbackBaseUrl(
@@ -101,7 +143,11 @@ export function loadHubConfig(env = process.env) {
   return {
     host: resolveHost(readString(source, ["XIANYU_HUB_HOST", "HUB_HOST"], LOOPBACK_HOST)),
     port: resolvePort(readString(source, ["XIANYU_HUB_PORT", "HUB_PORT"], "")),
-    dataDir: path.resolve(readString(source, ["XIANYU_HUB_DATA_DIR", "HUB_DATA_DIR"], "data/hub")),
+    dataDir,
+    storage: {
+      backend: storageBackend,
+      sqlitePath,
+    },
     nativeDir: path.resolve(readString(source, ["XIANYU_HUB_NATIVE_DIR", "HUB_NATIVE_DIR"], "runtime/native")),
     webDistDir: path.resolve(readString(source, ["XIANYU_HUB_WEB_DIST_DIR", "HUB_WEB_DIST_DIR"], "web/dist")),
     agentToken: readString(source, ["XIANYU_HUB_AGENT_TOKEN", "HUB_AGENT_TOKEN"], ""),
@@ -215,6 +261,35 @@ export function loadHubConfig(env = process.env) {
     },
     trends: {
       indexFlushDebounceMs: readInteger(source, ["XY_TRENDS_FLUSH_DEBOUNCE_MS"], 2000, { min: 0, max: 60000 }),
+      // 以下选品与共振阈值均为初始经验值，待实测校准
+      storeMedian: {
+        baselineLookbackDays: readInteger(source, ["XY_TRENDS_BASELINE_LOOKBACK_DAYS"], 14, { min: 1, max: 90 }),
+        minStoreSamples: readInteger(source, ["XY_TRENDS_MIN_STORE_SAMPLES"], 5, { min: 1, max: 100 }),
+        ratioThreshold: readNumber(source, ["XY_TRENDS_BREAKOUT_RATIO"], 2.0, { min: 1.0, max: 20.0 }),
+        minBreakoutDelta: readInteger(source, ["XY_TRENDS_MIN_BREAKOUT_DELTA"], 5, { min: 1, max: 1000 }),
+        maxStaleHours: readInteger(source, ["XY_TRENDS_STORE_MEDIAN_MAX_STALE_HOURS"], 96, { min: 1, max: 720 }),
+      },
+      resonance: {
+        windowHours: readInteger(source, ["XY_RESONANCE_WINDOW_HOURS"], 48, { min: 1, max: 336 }),
+        jaccardMin: readNumber(source, ["XY_RESONANCE_JACCARD_MIN"], 0.45, { min: 0.05, max: 1.0 }),
+        priceDiffMax: readNumber(source, ["XY_RESONANCE_PRICE_DIFF_MAX"], 0.25, { min: 0.0, max: 1.0 }),
+        minSellers: readInteger(source, ["XY_RESONANCE_MIN_SELLERS"], 2, { min: 2, max: 50 }),
+        stopWords: readCsvList(source, ["XY_RESONANCE_STOP_WORDS"], null),
+      },
+    },
+    selection: {
+      // 以下双层池与 80/20 主动采集配额参数均为初始经验值，待实测校准
+      candidateLookbackDays: readInteger(source, ["XY_CANDIDATE_LOOKBACK_DAYS"], 7, { min: 1, max: 90 }),
+      minHotItems: readInteger(source, ["XY_CANDIDATE_MIN_HOT_ITEMS"], 2, { min: 1, max: 50 }),
+      hotWantThreshold: readInteger(source, ["XY_CANDIDATE_HOT_WANT_THRESHOLD"], 20, { min: 1, max: 10000 }),
+      radarEnabled: readBoolean(source, ["XY_RADAR_ENABLED"], true),
+      radarDefaultMaxPages: readInteger(source, ["XY_RADAR_MAX_PAGES"], 2, { min: 1, max: 10 }),
+      sellerListMaxPages: readInteger(source, ["XY_SELLER_LIST_MAX_PAGES"], 3, { min: 1, max: 10 }),
+      dispatchQuota: {
+        starSellerRatio: readNumber(source, ["XY_DISPATCH_STAR_RATIO"], 0.8, { min: 0.0, max: 1.0 }),
+        searchRadarRatio: readNumber(source, ["XY_DISPATCH_RADAR_RATIO"], 0.2, { min: 0.0, max: 1.0 }),
+        detailFunnelRatio: readNumber(source, ["XY_DISPATCH_DETAIL_FUNNEL_RATIO"], 0.05, { min: 0.0, max: 1.0 }),
+      },
     },
   };
 }

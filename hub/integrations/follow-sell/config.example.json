@@ -1,0 +1,44 @@
+{
+  "hub": {
+    "base_url": "http://127.0.0.1:18780",
+    "ingest_path": "/api/ingest/batch",
+    "ranking_path": "/api/v1/trends/ranking",
+    "marks_path": "/api/v1/trends/marks",
+    "star_sellers_path": "/api/v1/sellers/star",
+    "timeout_ms": 10000
+  },
+  "follow_sell": {
+    "enabled": false,
+    "upstream_pull_enabled": false,
+    "downstream_push_enabled": true,
+    "seller_sync_enabled": true,
+    "base_url": "http://127.0.0.1:8600",
+    "timeout_ms": 15000,
+    "downstream": {
+      "tab": "rising",
+      "view": null,
+      "category": null,
+      "min_score": 60,
+      "min_price": null,
+      "max_price": null,
+      "limit": 20,
+      "pinned_only": false,
+      "tag": "hub-bridge",
+      "mark_action": "adopt",
+      "mark_reason": "pushed_to_follow_sell",
+      "poll_interval_ms": 300000
+    },
+    "seller_sync": {
+      "category": null,
+      "interval_sec": 120,
+      "max_scroll": 3,
+      "backoff_base_ms": 30000,
+      "backoff_max_ms": 600000,
+      "poll_interval_ms": 300000
+    },
+    "upstream": {
+      "poll_interval_ms": 300000,
+      "batch_size": 200
+    }
+  }
+}
