@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createJsonStore } from "../hub/src/store.mjs";
+import { loadHubConfig } from "../hub/src/config.mjs";
 import { createRiskGuardService, maskIp } from "../hub/src/services/risk-guard.mjs";
 import { createHubServer } from "../hub/src/server.mjs";
 import { buildHub } from "../hub/src/index.mjs";
@@ -103,10 +104,31 @@ async function startGuardServer(t, { ingestToken = "", guardOverrides = {} } = {
   return { baseUrl: `http://127.0.0.1:${listening.port}`, dir, riskGuard };
 }
 
+test("loadHubConfig 默认详情风控参数已按实测校准收紧（保留环境变量覆盖）", () => {
+  const defaults = loadHubConfig({});
+  assert.equal(defaults.guard.detailPerHour, 10);
+  assert.equal(defaults.guard.detailPerDay, 45);
+  assert.equal(defaults.guard.burst.detailMin, 2);
+  assert.equal(defaults.guard.burst.detailMax, 4);
+
+  const overridden = loadHubConfig({
+    XY_GUARD_DETAIL_PER_HOUR: "18",
+    XY_GUARD_BURST_DETAIL_MIN: "3",
+    XY_GUARD_BURST_DETAIL_MAX: "6",
+  });
+  assert.equal(overridden.guard.detailPerHour, 18);
+  assert.equal(overridden.guard.burst.detailMin, 3);
+  assert.equal(overridden.guard.burst.detailMax, 6);
+});
+
 test("正常路径：探活、permit、配额累计与被动快照落盘脱敏", async (t) => {
   const dir = createTempDir();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const { service, dataDir } = createGuard({ dir });
+  // 本用例验证连续 2 次 detail 后的配额累计，显式固定 burst 阈值避免随机触发默认 detailMin=2 脉冲冷却
+  const { service, dataDir } = createGuard({
+    dir,
+    config: { guard: { burst: { detailMin: 3, detailMax: 5 } } },
+  });
 
   const host = await service.updateHostProbe({ publicIp: "203.0.113.10", ok: true });
   assert.equal(host.probe_ok, true);

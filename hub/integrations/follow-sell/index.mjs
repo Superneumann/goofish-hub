@@ -67,7 +67,9 @@ export function createFollowSellBridge(
 
   const upstream = createUpstreamPuller(config, {
     guard,
+    hubClient,
     logger: activeLogger,
+    now,
   });
 
   function start() {

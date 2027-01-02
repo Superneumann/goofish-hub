@@ -28,9 +28,9 @@ powershell -ExecutionPolicy Bypass -File hub/integrations/follow-sell/check-loca
 
 ## 3. 兄弟仓库管理与运行
 
-`xianyu_follow_sell` 作为独立兄弟仓库维护（默认路径 `../xianyu_follow_sell`，上游 `upstream` 指向 `https://gitee.com/liuyuwen12/xianyu_follow_sell`），不放入 `runtime/native/`：
+`xianyu_follow_sell` 作为独立兄弟仓库维护（默认路径 `../xianyu_follow_sell`，远端 `origin` 指向 `https://gitee.com/liuyuwen12/xianyu_follow_sell`），不放入 `runtime/native/`：
 
-- 日常二开在 `dev` 分支进行，`master` 保持与 `upstream/master` 干净同步（`git fetch upstream && git checkout master && git merge --ff-only upstream/master && git checkout dev && git rebase master`）。
+- 协作者日常在 `dev` 或短功能分支开发，`master` 跟踪 `origin/master`（同步远端更新：`git checkout master && git pull --ff-only && git checkout dev && git rebase master`；推送变更：`git push -u origin dev` 或合并至 `master` 后推送）。
 - 通过受控启动脚本强制回环启动 `:8600`（不触碰 Hub 与卖家主引擎）：
 
 ```powershell

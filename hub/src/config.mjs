@@ -188,7 +188,7 @@ export function loadHubConfig(env = process.env) {
       ingestToken: readString(source, ["XY_INGEST_TOKEN"], ""),
       hubToken: readString(source, ["XY_HUB_TOKEN", "XIANYU_HUB_AGENT_TOKEN"], ""),
       ipHashSalt: readString(source, ["XY_GUARD_IP_HASH_SALT"], ""),
-      detailPerHour: readInteger(source, ["XY_GUARD_DETAIL_PER_HOUR"], 15, { min: 1, max: 500 }),
+      detailPerHour: readInteger(source, ["XY_GUARD_DETAIL_PER_HOUR"], 10, { min: 1, max: 500 }),
       detailPerDay: readInteger(source, ["XY_GUARD_DETAIL_PER_DAY"], 45, { min: 1, max: 5000 }),
       listPerHour: readInteger(source, ["XY_GUARD_LIST_PER_HOUR"], 20, { min: 1, max: 500 }),
       listPerDay: readInteger(source, ["XY_GUARD_LIST_PER_DAY"], 120, { min: 1, max: 5000 }),
@@ -223,8 +223,8 @@ export function loadHubConfig(env = process.env) {
         enabled: readBoolean(source, ["XY_GUARD_BURST_ENABLED"], true),
         listMin: readInteger(source, ["XY_GUARD_BURST_LIST_MIN"], 8, { min: 1, max: 500 }),
         listMax: readInteger(source, ["XY_GUARD_BURST_LIST_MAX"], 15, { min: 1, max: 500 }),
-        detailMin: readInteger(source, ["XY_GUARD_BURST_DETAIL_MIN"], 3, { min: 1, max: 500 }),
-        detailMax: readInteger(source, ["XY_GUARD_BURST_DETAIL_MAX"], 5, { min: 1, max: 500 }),
+        detailMin: readInteger(source, ["XY_GUARD_BURST_DETAIL_MIN"], 2, { min: 1, max: 500 }),
+        detailMax: readInteger(source, ["XY_GUARD_BURST_DETAIL_MAX"], 4, { min: 1, max: 500 }),
         cooldownMinMs:
           readInteger(source, ["XY_GUARD_BURST_COOLDOWN_MIN_SEC"], 25 * 60, { min: 1, max: 86400 }) * 1000,
         cooldownMaxMs:

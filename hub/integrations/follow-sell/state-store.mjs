@@ -50,6 +50,44 @@ export function writeJsonAtomicSync(targetPath, payload) {
   }
 }
 
+const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+export function readJsonStrictSync(filePath, { retryDelays = [50, 150, 400] } = {}) {
+  let raw;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+    try {
+      raw = fs.readFileSync(filePath, "utf8");
+      break;
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        return { exists: false, data: null };
+      }
+      if (TRANSIENT_FS_CODES.has(err?.code) && attempt < retryDelays.length) {
+        sleepSync(retryDelays[attempt]);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    const parseErr = new Error(`INVALID_JSON: ${err?.message || err}`);
+    parseErr.code = "INVALID_JSON";
+    throw parseErr;
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const shapeErr = new Error("INVALID_JSON_OBJECT");
+    shapeErr.code = "INVALID_JSON_OBJECT";
+    throw shapeErr;
+  }
+
+  return { exists: true, data: parsed };
+}
+
 export function readJsonSafeSync(filePath, fallbackFactory) {
   if (!fs.existsSync(filePath)) {
     return typeof fallbackFactory === "function" ? fallbackFactory() : fallbackFactory;

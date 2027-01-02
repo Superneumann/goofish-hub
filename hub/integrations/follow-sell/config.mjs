@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
+export const MIN_UPSTREAM_POLL_INTERVAL_MS = 5000;
+
 export const DEFAULT_CONFIG = Object.freeze({
   hub: Object.freeze({
     base_url: "http://127.0.0.1:18780",
@@ -25,6 +27,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     upstream_pull_enabled: false,
     downstream_push_enabled: true,
     seller_sync_enabled: true,
+    upstream_sqlite_path: "",
+    upstream_poll_interval_ms: 60000,
+    upstream_batch_limit: 200,
     base_url: "http://127.0.0.1:8600",
     timeout_ms: 15000,
     downstream: Object.freeze({
@@ -50,7 +55,9 @@ export const DEFAULT_CONFIG = Object.freeze({
       poll_interval_ms: 300000,
     }),
     upstream: Object.freeze({
-      poll_interval_ms: 300000,
+      sqlite_path: "",
+      poll_interval_ms: 60000,
+      batch_limit: 200,
       batch_size: 200,
     }),
   }),
@@ -58,6 +65,16 @@ export const DEFAULT_CONFIG = Object.freeze({
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function parseBoolValue(raw, fallback) {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "string") {
+    const norm = raw.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(norm)) return true;
+    if (["0", "false", "no", "off"].includes(norm)) return false;
+  }
+  return fallback;
 }
 
 function parseBoolEnv(env, keys, fallback) {
@@ -68,7 +85,7 @@ function parseBoolEnv(env, keys, fallback) {
     if (["1", "true", "yes", "on"].includes(norm)) return true;
     if (["0", "false", "no", "off"].includes(norm)) return false;
   }
-  return fallback;
+  return parseBoolValue(fallback, false);
 }
 
 function parseStringEnv(env, keys, fallback) {
@@ -147,6 +164,52 @@ export function loadFollowSellConfig({
         : "",
   );
 
+  const upstreamSqlitePath = parseStringEnv(
+    env,
+    ["XY_FOLLOW_SELL_UPSTREAM_SQLITE_PATH"],
+    typeof ovFs.upstream_sqlite_path === "string"
+      ? ovFs.upstream_sqlite_path.trim()
+      : typeof ovUpstream.sqlite_path === "string"
+        ? ovUpstream.sqlite_path.trim()
+        : typeof fileFs.upstream_sqlite_path === "string"
+          ? fileFs.upstream_sqlite_path.trim()
+          : typeof fileUpstream.sqlite_path === "string"
+            ? fileUpstream.sqlite_path.trim()
+            : DEFAULT_CONFIG.follow_sell.upstream_sqlite_path,
+  );
+
+  const rawPollInterval = parseNumberEnv(
+    env,
+    ["XY_FOLLOW_SELL_UPSTREAM_POLL_INTERVAL_MS"],
+    ovFs.upstream_poll_interval_ms ??
+      ovUpstream.poll_interval_ms ??
+      fileFs.upstream_poll_interval_ms ??
+      fileUpstream.poll_interval_ms ??
+      DEFAULT_CONFIG.follow_sell.upstream_poll_interval_ms,
+  );
+  const parsedPollInterval =
+    typeof rawPollInterval === "boolean" ? NaN : Number(rawPollInterval);
+  const upstreamPollIntervalMs =
+    Number.isFinite(parsedPollInterval) && parsedPollInterval > 0
+      ? Math.max(MIN_UPSTREAM_POLL_INTERVAL_MS, Math.trunc(parsedPollInterval))
+      : DEFAULT_CONFIG.follow_sell.upstream_poll_interval_ms;
+
+  const rawBatchLimit = parseNumberEnv(
+    env,
+    ["XY_FOLLOW_SELL_UPSTREAM_BATCH_LIMIT"],
+    ovFs.upstream_batch_limit ??
+      ovUpstream.batch_limit ??
+      ovUpstream.batch_size ??
+      fileFs.upstream_batch_limit ??
+      fileUpstream.batch_limit ??
+      fileUpstream.batch_size ??
+      DEFAULT_CONFIG.follow_sell.upstream_batch_limit,
+  );
+  const upstreamBatchLimit =
+    Number.isFinite(Number(rawBatchLimit)) && Number(rawBatchLimit) > 0
+      ? Math.min(200, Math.max(1, Math.trunc(Number(rawBatchLimit))))
+      : DEFAULT_CONFIG.follow_sell.upstream_batch_limit;
+
   const merged = {
     stateDir: path.resolve(stateDir),
     hub: {
@@ -168,29 +231,35 @@ export function loadFollowSellConfig({
       enabled: parseBoolEnv(
         env,
         ["XY_FOLLOW_SELL_ENABLED"],
-        ovFs.enabled ?? fileFs.enabled ?? DEFAULT_CONFIG.follow_sell.enabled,
+        parseBoolValue(ovFs.enabled, parseBoolValue(fileFs.enabled, DEFAULT_CONFIG.follow_sell.enabled)),
       ),
       upstream_pull_enabled: parseBoolEnv(
         env,
         ["XY_FOLLOW_SELL_UPSTREAM_PULL_ENABLED"],
-        ovFs.upstream_pull_enabled ??
-          fileFs.upstream_pull_enabled ??
-          DEFAULT_CONFIG.follow_sell.upstream_pull_enabled,
+        parseBoolValue(
+          ovFs.upstream_pull_enabled,
+          parseBoolValue(fileFs.upstream_pull_enabled, DEFAULT_CONFIG.follow_sell.upstream_pull_enabled),
+        ),
       ),
       downstream_push_enabled: parseBoolEnv(
         env,
         ["XY_FOLLOW_SELL_DOWNSTREAM_PUSH_ENABLED"],
-        ovFs.downstream_push_enabled ??
-          fileFs.downstream_push_enabled ??
-          DEFAULT_CONFIG.follow_sell.downstream_push_enabled,
+        parseBoolValue(
+          ovFs.downstream_push_enabled,
+          parseBoolValue(fileFs.downstream_push_enabled, DEFAULT_CONFIG.follow_sell.downstream_push_enabled),
+        ),
       ),
       seller_sync_enabled: parseBoolEnv(
         env,
         ["XY_FOLLOW_SELL_SELLER_SYNC_ENABLED"],
-        ovFs.seller_sync_enabled ??
-          fileFs.seller_sync_enabled ??
-          DEFAULT_CONFIG.follow_sell.seller_sync_enabled,
+        parseBoolValue(
+          ovFs.seller_sync_enabled,
+          parseBoolValue(fileFs.seller_sync_enabled, DEFAULT_CONFIG.follow_sell.seller_sync_enabled),
+        ),
       ),
+      upstream_sqlite_path: upstreamSqlitePath,
+      upstream_poll_interval_ms: upstreamPollIntervalMs,
+      upstream_batch_limit: upstreamBatchLimit,
       base_url: parseStringEnv(
         env,
         ["XY_FOLLOW_SELL_BASE_URL"],
@@ -215,6 +284,10 @@ export function loadFollowSellConfig({
         ...DEFAULT_CONFIG.follow_sell.upstream,
         ...fileUpstream,
         ...ovUpstream,
+        sqlite_path: upstreamSqlitePath,
+        poll_interval_ms: upstreamPollIntervalMs,
+        batch_limit: upstreamBatchLimit,
+        batch_size: upstreamBatchLimit,
       },
     },
   };

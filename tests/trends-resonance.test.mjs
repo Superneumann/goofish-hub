@@ -43,6 +43,26 @@ test("cleanTitle + extractResonanceTokens：剔除营销停用词与符号，中
   assert.equal(jaccardSimilarity(new Set(), new Set()), 0);
 });
 
+test("cleanTitle 壳页标题拦截 + 精准营销停用词扩充且保留品类核心实词", () => {
+  // 1. 壳页标题无论原样还是空白/半角变体均直接归空，零特征词产出
+  assert.equal(cleanTitle("闲鱼 - 闲不住？上闲鱼！"), "");
+  assert.equal(cleanTitle("  闲鱼-闲不住?上闲鱼!  "), "");
+  assert.equal(extractResonanceTokens("闲鱼 - 闲不住？上闲鱼！").size, 0);
+
+  // 2. 新增纯营销套话生效剔除
+  const promoCleaned = cleanTitle(
+    "【限时特惠】自动发货 直充秒到 秒发卡密 标价就是实价 所见即所得 当天拍下 网易云音乐黑胶会员月卡",
+  );
+  assert.equal(promoCleaned, "网易云音乐黑胶会员月卡");
+
+  // 3. 品类核心词（会员/音乐/月卡/安卓/网盘/账号）绝不得被默认停用词误删
+  const coreWords = ["会员", "音乐", "月卡", "安卓", "网盘", "账号"];
+  for (const word of coreWords) {
+    assert.equal(cleanTitle(word), word, `品类核心词「${word}」严禁被停用词误删`);
+    assert.equal(extractResonanceTokens(word).has(word), true);
+  }
+});
+
 test("48h 弱共振正例聚类 + 全量必测反例（同卖家 / 跨赛道 / 存量建档 / 超价差 / 缺价 / 超48h / sold&off）", () => {
   const dir = mkTmpDir();
   try {

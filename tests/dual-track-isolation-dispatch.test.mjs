@@ -236,6 +236,34 @@ test("物理隔离静态与逻辑护栏：extension-passive 零主动轮询、�
   assert.deepEqual(workerPayload.items[0].images, [
     "https://img.alicdn.com/imgextra/i1/22001/O1CN01aaa_!!22001-0-fleamarket.jpg",
   ]);
+
+  // 5. batch-mapper 壳页标题「闲鱼 - 闲不住？上闲鱼！」与 -tps- 占位图拦截验证
+  const shellPayload = buildWorkerBatchPayload({
+    task: { kind: "item_detail" },
+    items: [
+      {
+        item_id: "shell-1",
+        seller_id: "s-shell-1",
+        title: "闲鱼 - 闲不住？上闲鱼！",
+        price: 0,
+        want_cnt: null,
+        browse_cnt: null,
+        images: ["https://gw.alicdn.com/imgextra/i1/O1CN01xxxx-2-tps-200-200.png"],
+      },
+      {
+        item_id: "shell-2",
+        seller_id: "s-shell-2",
+        title: "  闲鱼-闲不住?上闲鱼! ",
+        price: 19.9,
+        want_cnt: 3,
+      },
+    ],
+    nowMs: Date.now(),
+  });
+  assert.equal(shellPayload.items.length, 2);
+  assert.equal(shellPayload.items[0].title, "");
+  assert.equal("images" in shellPayload.items[0], false);
+  assert.equal(shellPayload.items[1].title, "");
 });
 
 test("调度配额 80/20、待建档明星店优先与 radar_enabled 热关闭零影响 star_sellers", async (t) => {

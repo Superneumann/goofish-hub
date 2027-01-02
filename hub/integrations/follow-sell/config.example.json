@@ -12,6 +12,9 @@
     "upstream_pull_enabled": false,
     "downstream_push_enabled": true,
     "seller_sync_enabled": true,
+    "upstream_sqlite_path": "",
+    "upstream_poll_interval_ms": 60000,
+    "upstream_batch_limit": 200,
     "base_url": "http://127.0.0.1:8600",
     "timeout_ms": 15000,
     "downstream": {
@@ -37,7 +40,9 @@
       "poll_interval_ms": 300000
     },
     "upstream": {
-      "poll_interval_ms": 300000,
+      "sqlite_path": "",
+      "poll_interval_ms": 60000,
+      "batch_limit": 200,
       "batch_size": 200
     }
   }

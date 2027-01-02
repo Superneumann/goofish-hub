@@ -53,6 +53,32 @@ test("imgrules: imgFull 还原阿里 CDN 缩略图、质量后缀、_.webp 与�
   );
 });
 
+test("imgrules: 真实 .heic_220x10000Q90.jpg 缩略图剥离与归一去重回归", () => {
+  const realHeic1 =
+    "https://img.alicdn.com/bao/uploaded/i3/2220562787144/O1CN010TqPU822e0clu7Hhb_!!4611686018427382600-53-xy_item.heic_220x10000Q90.jpg";
+  const realHeic1Full =
+    "https://img.alicdn.com/bao/uploaded/i3/2220562787144/O1CN010TqPU822e0clu7Hhb_!!4611686018427382600-53-xy_item.heic";
+  const realHeic1Large = `${realHeic1Full}_790x10000Q90.jpg`;
+
+  const realHeic2 =
+    "https://img.alicdn.com/bao/uploaded/i2/2833623396/O1CN01sm0WTM1axQ9dM8DnF_!!4611686018427382116-53-xy_item.heic_220x10000Q90.jpg";
+  const realHeic2Full =
+    "https://img.alicdn.com/bao/uploaded/i2/2833623396/O1CN01sm0WTM1axQ9dM8DnF_!!4611686018427382116-53-xy_item.heic";
+
+  assert.equal(imgFull(realHeic1), realHeic1Full);
+  assert.equal(imgFull(realHeic1Large), realHeic1Full);
+  assert.equal(imgFull(realHeic2), realHeic2Full);
+  assert.equal(imgFull(`${realHeic2Full}_Q90.jpg`), realHeic2Full);
+  assert.equal(imgFull(`${realHeic2Full}_.webp`), realHeic2Full);
+
+  // 同图不同尺寸缩略图与原图同组时应归一去重为 1 条 .heic
+  assert.deepEqual(cleanImageUrls([realHeic1, realHeic1Large, realHeic1Full, realHeic2]), [
+    realHeic1Full,
+    realHeic2Full,
+  ]);
+  assert.deepEqual(pickMainImages([realHeic1, realHeic1Large], realHeic1), [realHeic1Full]);
+});
+
 test("imgrules: imgGroup 与 imgOwner 提取组号与卖家 UID", () => {
   assert.equal(imgGroup(ITEM_A[0]), "4611686018427383603");
   assert.equal(imgGroup("http://img.alicdn.com/bao/uploaded/i1/123/plain.jpg"), "");

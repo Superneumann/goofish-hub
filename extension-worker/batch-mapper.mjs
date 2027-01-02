@@ -11,6 +11,18 @@ import { pickMainImages } from "./imgrules.mjs";
 
 const VALID_WORKER_KINDS = new Set(["seller_list", "search_radar", "item_detail"]);
 
+export const SHELL_PAGE_TITLE = "闲鱼 - 闲不住？上闲鱼！";
+const CANONICAL_SHELL_PAGE_TITLE = "闲鱼-闲不住?上闲鱼!";
+
+/** 识别闲鱼未加载/风控拦截壳页标题（支持空白与全半角标点归一） */
+export function isShellPageTitle(rawTitle) {
+  if (typeof rawTitle !== "string") return false;
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return false;
+  if (trimmed === SHELL_PAGE_TITLE) return true;
+  return trimmed.normalize("NFKC").replace(/\s+/g, "") === CANONICAL_SHELL_PAGE_TITLE;
+}
+
 function normalizeStatus(raw) {
   if (typeof raw !== "string") return "unknown";
   const s = raw.trim().toLowerCase();
@@ -113,6 +125,9 @@ export function buildWorkerBatchPayload({
           ? raw.ts
           : Math.trunc(nowMs);
 
+    const rawTitle = typeof raw.title === "string" ? raw.title.trim().slice(0, 200) : "";
+    const safeTitle = isShellPageTitle(rawTitle) ? "" : rawTitle;
+
     const mapped = {
       item_id: itemId,
       captured_at: capturedAt,
@@ -122,7 +137,7 @@ export function buildWorkerBatchPayload({
       approx_capped: approxCapped,
       source_kind: sourceKind,
       seller_id: sellerId,
-      title: typeof raw.title === "string" ? raw.title.trim().slice(0, 200) : "",
+      title: safeTitle,
       status: normalizeStatus(raw.status),
     };
     if (keyword) {

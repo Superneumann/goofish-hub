@@ -9,12 +9,31 @@
  * - 英文/数字词元小写保留（长度 >= 2）
  */
 
-// 初始经验值，待实测校准（支持通过外置配置覆盖或扩展）
+export const SHELL_PAGE_TITLE = "闲鱼 - 闲不住？上闲鱼！";
+const CANONICAL_SHELL_PAGE_TITLE = "闲鱼-闲不住?上闲鱼!";
+
+/** 识别闲鱼未加载/拦截壳页标题（支持空白与全半角标点归一） */
+export function isShellPageTitle(rawTitle) {
+  if (typeof rawTitle !== "string") return false;
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return false;
+  if (trimmed === SHELL_PAGE_TITLE) return true;
+  return trimmed.normalize("NFKC").replace(/\s+/g, "") === CANONICAL_SHELL_PAGE_TITLE;
+}
+
+// 初始经验值，待实测校准（支持通过外置配置覆盖或扩展；严禁放入品类实词）
 export const DEFAULT_STOP_WORDS = [
+  "标价就是实价",
+  "所见即所得",
   "不退不换",
   "支持验货",
   "无拆无修",
   "包邮到家",
+  "限时特惠",
+  "自动发货",
+  "直充秒到",
+  "秒发卡密",
+  "当天拍下",
   "仅拆封",
   "未拆封",
   "不议价",
@@ -73,7 +92,7 @@ function normalizeStopWords(stopWords) {
  * - 剔除外置营销停用词表
  */
 export function cleanTitle(rawTitle, stopWords = DEFAULT_STOP_WORDS) {
-  if (typeof rawTitle !== "string" || rawTitle.trim() === "") {
+  if (typeof rawTitle !== "string" || rawTitle.trim() === "" || isShellPageTitle(rawTitle)) {
     return "";
   }
 

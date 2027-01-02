@@ -11,11 +11,11 @@
 export function imgFull(url) {
   const s = String(url || "").trim().split(/[?#]/)[0];
   if (!s) return "";
-  let m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp))_\d+x\d+.*$/i);
+  let m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp|heic))_\d+x\d+.*$/i);
   if (m) return m[1];
-  m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp))_q\d+.*$/i);
+  m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp|heic))_q\d+.*$/i);
   if (m) return m[1];
-  m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp))_\.webp$/i);
+  m = s.match(/^(.*?\.(?:jpg|jpeg|png|webp|heic))_\.webp$/i);
   if (m) return m[1];
   return s;
 }
@@ -40,7 +40,7 @@ function normalizeValidProductImageUrl(raw) {
   if (src.includes("mtopupload")) return "";
 
   const full = imgFull(src);
-  if (!/\.(?:jpg|jpeg|png|webp)$/i.test(full)) return "";
+  if (!/\.(?:jpg|jpeg|png|webp|heic)$/i.test(full)) return "";
   if (/TB\d[^/]*-\d+-\d+\.(?:png|jpg)$/i.test(full)) return "";
 
   const g = imgGroup(full);

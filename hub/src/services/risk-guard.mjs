@@ -26,8 +26,8 @@ export const DEFAULT_BURST_CONFIG = {
   enabled: true,
   listMin: 8,
   listMax: 15,
-  detailMin: 3,
-  detailMax: 5,
+  detailMin: 2,
+  detailMax: 4,
   cooldownMinMs: 25 * 60 * 1000,
   cooldownMaxMs: 45 * 60 * 1000,
 };
@@ -420,7 +420,7 @@ export function createRiskGuardService({
     ? guardConfig.ipHashSalt
     : "";
   const policy = {
-    detail_per_hour: toFiniteNumber(guardConfig.detailPerHour) || 15,
+    detail_per_hour: toFiniteNumber(guardConfig.detailPerHour) || 10,
     detail_per_day: toFiniteNumber(guardConfig.detailPerDay) || 45,
     list_per_hour: toFiniteNumber(guardConfig.listPerHour) || 20,
     list_per_day: toFiniteNumber(guardConfig.listPerDay) || 120,
